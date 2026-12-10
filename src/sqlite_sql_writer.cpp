@@ -746,7 +746,8 @@ bool SQLiteSQLWriter::CollectRelations(const TableRef &ref, vector<SQLiteRelatio
 	}
 	case TableReferenceType::SUBQUERY: {
 		auto &subquery = ref.Cast<SubqueryRef>();
-		relation.binding = subquery.alias.GetIdentifierName();
+		// the alias of an unaliased subquery is unset, it has no name to read
+		relation.binding = subquery.alias.empty() ? string() : subquery.alias.GetIdentifierName();
 		relation.types = InferQueryTypesCached(*subquery.subquery->node, &relation.names);
 		if (relation.types.empty()) {
 			// e.g. a LATERAL subquery
