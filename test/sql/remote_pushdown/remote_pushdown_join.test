@@ -189,7 +189,7 @@ SELECT a.i, b.w FROM {db}.a, {db}.b WHERE (a.i = b.i AND b.w = 'uno') OR (a.i + 
 1	uno
 3	cuatro
 
-# RIGHT joins are LEFT joins with the sides swapped
+# RIGHT joins
 query II
 SELECT a.i, b.w FROM {db}.a RIGHT JOIN {db}.b ON a.i = b.i ORDER BY b.w
 ----
@@ -231,6 +231,115 @@ NULL	NULL	NULL	nada
 3	three	NULL	tres
 1	one	2020-01-01	uno
 
+query IIIII
+SELECT * FROM {db}.a RIGHT JOIN {db}.b ON a.i = b.i ORDER BY b.w
+----
+NULL	NULL	NULL	4	cuatro
+3	three	NULL	3	drei
+NULL	NULL	NULL	NULL	nada
+3	three	NULL	3	tres
+1	one	2020-01-01	1	uno
+
+# the join column of a USING / NATURAL right join is the column of the right side
+query IIII
+SELECT i, a.i, a.v, b.w FROM {db}.a RIGHT JOIN {db}.b USING (i) ORDER BY b.w
+----
+4	NULL	NULL	cuatro
+3	3	three	drei
+NULL	NULL	NULL	nada
+3	3	three	tres
+1	1	one	uno
+
+query III
+SELECT i, v, w FROM {db}.a NATURAL RIGHT JOIN {db}.b ORDER BY w
+----
+4	NULL	cuatro
+3	three	drei
+NULL	NULL	nada
+3	three	tres
+1	one	uno
+
+query III
+SELECT a.v, b.w, c.j FROM {db}.a RIGHT JOIN ({db}.b JOIN {db}.c ON b.i = c.i) ON a.i = b.i ORDER BY c.j
+----
+one	uno	10
+NULL	cuatro	20
+
+# FULL OUTER joins
+query II
+SELECT a.v, b.w FROM {db}.a FULL OUTER JOIN {db}.b ON a.i = b.i ORDER BY a.v, b.w
+----
+null	NULL
+one	uno
+three	drei
+three	tres
+two	NULL
+NULL	cuatro
+NULL	nada
+
+query IIIII
+SELECT * FROM {db}.a FULL JOIN {db}.b ON a.i = b.i ORDER BY a.v, b.w
+----
+NULL	null	2020-04-04	NULL	NULL
+1	one	2020-01-01	1	uno
+3	three	NULL	3	drei
+3	three	NULL	3	tres
+2	two	2020-02-02	NULL	NULL
+NULL	NULL	NULL	4	cuatro
+NULL	NULL	NULL	NULL	nada
+
+# the join column of a USING / NATURAL full join is the column of the side that has a row
+query IIIII
+SELECT i, a.i, b.i, a.v, b.w FROM {db}.a FULL JOIN {db}.b USING (i) ORDER BY a.v, b.w
+----
+NULL	NULL	NULL	null	NULL
+1	1	1	one	uno
+3	3	3	three	drei
+3	3	3	three	tres
+2	2	NULL	two	NULL
+4	NULL	4	NULL	cuatro
+NULL	NULL	NULL	NULL	nada
+
+query III
+SELECT i, v, w FROM {db}.a NATURAL FULL JOIN {db}.b ORDER BY v, w
+----
+NULL	null	NULL
+1	one	uno
+3	three	drei
+3	three	tres
+2	two	NULL
+4	NULL	cuatro
+NULL	NULL	nada
+
+query III
+SELECT a.v, b.w, c.j FROM {db}.a FULL JOIN {db}.b ON a.i = b.i AND b.w <> 'tres' FULL JOIN {db}.c ON c.i = b.i ORDER BY a.v, b.w, c.j
+----
+null	NULL	NULL
+one	uno	10
+three	drei	NULL
+two	NULL	NULL
+NULL	cuatro	20
+NULL	nada	NULL
+NULL	tres	NULL
+NULL	NULL	30
+
+query III
+SELECT count(*), count(a.i), count(b.i) FROM {db}.a FULL JOIN {db}.b ON a.i = b.i WHERE a.i IS NULL OR b.i IS NULL
+----
+4	1	1
+
+query III
+SELECT a.v, c.j, b.w FROM {db}.a LEFT JOIN {db}.c ON a.i = c.i FULL JOIN {db}.b ON b.i = c.i ORDER BY a.v, b.w
+----
+null	NULL	NULL
+one	10	uno
+three	NULL	NULL
+two	NULL	NULL
+NULL	NULL	cuatro
+NULL	NULL	drei
+NULL	NULL	nada
+NULL	NULL	tres
+
 endloop
 
 query II
@@ -243,28 +352,39 @@ EXPLAIN SELECT * FROM s.a SEMI JOIN s.b ON a.i = b.i
 ----
 physical_plan	<REGEX>:(?s).*Sqlite Query.*WHERE EXISTS \(SELECT 1 FROM "b" WHERE \("a"."i" = "b"."i"\)\)\) AS "a".*
 
-# RIGHT joins (which require SQLite 3.39) are LEFT joins with the sides swapped - unless an unqualified * expands their
-# columns
 query II
 EXPLAIN SELECT a.i, b.i FROM s.a RIGHT JOIN s.b ON a.i = b.i
 ----
-physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("b" LEFT JOIN "a" ON \("a"."i" = "b"."i"\)\).*
+physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("a" RIGHT JOIN "b" ON \("a"."i" = "b"."i"\)\).*
 
 query II
 EXPLAIN SELECT * FROM s.a RIGHT JOIN s.b ON a.i = b.i
 ----
-physical_plan	<!REGEX>:(?s).*Sqlite Query.*
+physical_plan	<REGEX>:(?s).*Sqlite Query.*RIGHT JOIN "b" ON \("a"."i" = "b"."i"\)\).*
 
-# FULL OUTER joins require SQLite 3.39
+query II
+EXPLAIN SELECT i, b.w FROM s.a RIGHT JOIN s.b USING (i)
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("a" RIGHT JOIN "b" USING \("i"\)\).*
 
 query II
 EXPLAIN SELECT a.i, b.i FROM s.a FULL OUTER JOIN s.b ON a.i = b.i
 ----
-physical_plan	<!REGEX>:(?s).*Sqlite Query.*
+physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("a" FULL JOIN "b" ON \("a"."i" = "b"."i"\)\).*
+
+query II
+EXPLAIN SELECT i, b.w FROM s.a FULL JOIN s.b USING (i)
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("a" FULL JOIN "b" USING \("i"\)\).*
 
 # USING / NATURAL joins coalesce the join columns of a star expansion - which SQLite does not do for outer joins
 query II
 EXPLAIN SELECT * FROM s.a LEFT JOIN s.b USING (i)
+----
+physical_plan	<!REGEX>:(?s).*Sqlite Query.*
+
+query II
+EXPLAIN SELECT * FROM s.a FULL JOIN s.b USING (i)
 ----
 physical_plan	<!REGEX>:(?s).*Sqlite Query.*
 
@@ -286,3 +406,49 @@ query II
 EXPLAIN SELECT a.i FROM s.a, s.b WHERE (a.i = b.i AND b.w = 'uno') OR (a.i = b.i AND a.v = 'three')
 ----
 physical_plan	<REGEX>:(?s).*Sqlite Query.*FROM \("a" JOIN "b"\) WHERE \(\("a"."i" = "b"."i"\) AND \(\(\("b"."w" = 'uno'\)\) OR \(\("a"."v" = 'three'\)\)\)\).*
+
+# a view stores the RIGHT JOIN
+statement ok
+CREATE VIEW s.rj AS SELECT a.v, b.w FROM s.a RIGHT JOIN s.b ON a.i = b.i
+
+query I
+SELECT * FROM sqlite_query(s, 'SELECT sql FROM sqlite_master WHERE name = ''rj''')
+----
+CREATE VIEW "rj" AS SELECT "a"."v", "b"."w" FROM ("a" RIGHT JOIN "b" ON ("a"."i" = "b"."i"))
+
+foreach db l s
+
+query II
+SELECT * FROM {db}.rj ORDER BY w
+----
+NULL	cuatro
+three	drei
+NULL	nada
+three	tres
+one	uno
+
+endloop
+
+# a view stores the FULL JOIN
+statement ok
+CREATE VIEW s.fj AS SELECT a.v, b.w FROM s.a FULL JOIN s.b ON a.i = b.i
+
+query I
+SELECT * FROM sqlite_query(s, 'SELECT sql FROM sqlite_master WHERE name = ''fj''')
+----
+CREATE VIEW "fj" AS SELECT "a"."v", "b"."w" FROM ("a" FULL JOIN "b" ON ("a"."i" = "b"."i"))
+
+foreach db l s
+
+query II
+SELECT * FROM {db}.fj ORDER BY v, w
+----
+null	NULL
+one	uno
+three	drei
+three	tres
+two	NULL
+NULL	cuatro
+NULL	nada
+
+endloop

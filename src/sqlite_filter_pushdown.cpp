@@ -22,7 +22,7 @@ using dbconnector::table_scan::FilterUtil;
 
 static string WriteDistinctFrom(ExpressionType distinct_type, const string &column_name,
                                 const string &constant_string) {
-	// IS [NOT] DISTINCT FROM needs SQLite 3.39, IS and IS NOT compare in the same way
+	// IS and IS NOT are the comparisons of SQLite that treat NULL as a value, the same as IS [NOT] DISTINCT FROM
 	switch (distinct_type) {
 	case ExpressionType::COMPARE_DISTINCT_FROM:
 		return StringUtil::Format("%s IS NOT %s", column_name, constant_string);

@@ -9,3 +9,5 @@ sqlite/build
 tpch.db
 *.tbl
 duckdb_unittest_tempdir/
+/AGENTS.md
+/CLAUDE.md
