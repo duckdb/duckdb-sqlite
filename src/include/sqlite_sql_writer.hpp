@@ -271,8 +271,6 @@ private:
 	bool result_value = false;
 	//! Whether column references are written without their table (in a RETURNING list)
 	bool unqualified_columns = false;
-	//! Whether the select list of the SELECT that is being written has an unqualified *
-	bool unqualified_star = false;
 	//! The names of the columns that are referenced by the query, and whether it could reference all columns (e.g.
 	//! with a star)
 	case_insensitive_set_t referenced_columns;

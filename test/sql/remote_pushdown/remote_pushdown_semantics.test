@@ -453,6 +453,34 @@ SELECT id, sum(r) OVER (ORDER BY id), sum(r) OVER (ORDER BY id ROWS BETWEEN CURR
 6	0.0	-1e+300
 7	5.5	5.5
 
+# floating point numbers are added up one by one (SQLite compensates the rounding errors of sum() and avg())
+query II
+SELECT sum(r), avg(r) FROM {db}.nm
+----
+5.5	0.7857142857142857
+
+query II
+SELECT sum(r) FILTER (WHERE id <> 7), sum(DISTINCT r) FILTER (WHERE abs(r) < 10) FROM {db}.nm
+----
+0.0	15.5
+
+query III
+SELECT id % 2, sum(r), avg(r) FROM {db}.nm GROUP BY 1 ORDER BY 1
+----
+0	0.0	0.0
+1	13.5	3.375
+
+query III
+SELECT id, avg(r) OVER (ORDER BY id), sum(r) OVER (PARTITION BY id % 2 ORDER BY id) FROM {db}.nm ORDER BY id
+----
+1	1.0	1.0
+2	1.5	2.0
+3	2.0	4.0
+4	2.5e+299	1e+300
+5	2e+299	8.0
+6	0.0	0.0
+7	0.7857142857142857	13.5
+
 # modulo overflow
 query III
 SELECT id, i % 3, i % -3 FROM {db}.big ORDER BY id
@@ -645,6 +673,16 @@ EXPLAIN SELECT avg(i) FROM s.big
 physical_plan	<REGEX>:(?s).*Sqlite Query.*duckdb_avg\("i"\).*
 
 query II
+EXPLAIN SELECT sum(r), avg(r) FROM s.nm
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*duckdb_fsum\("r"\).*duckdb_favg\("r"\).*
+
+query II
+EXPLAIN SELECT sum(r) OVER (ORDER BY id) FROM s.nm
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*duckdb_fsum\("r"\) OVER.*
+
+query II
 EXPLAIN SELECT sum(r) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING) FROM s.nm
 ----
 physical_plan	<REGEX>:(?s).*Sqlite Query.*duckdb_frame_sum\("r"\) OVER.*
@@ -662,3 +700,18 @@ SELECT id, i << 1 FROM {db}.big WHERE i < 0 ORDER BY id
 Cannot left-shift negative number
 
 endloop
+
+# a view stores the plain functions (it cannot use the functions of the extension), DuckDB adds up the values again
+# when it reads the view
+statement ok
+CREATE VIEW s.rv AS SELECT sum(r) AS sr, avg(r) AS ar FROM s.nm
+
+query I
+SELECT * FROM sqlite_query(s, 'SELECT sql FROM sqlite_master WHERE name = ''rv''')
+----
+CREATE VIEW "rv" AS SELECT sum("r") AS "sr", avg("r") AS "ar" FROM "nm"
+
+query II
+SELECT * FROM s.rv
+----
+5.5	0.7857142857142857

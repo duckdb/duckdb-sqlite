@@ -1711,6 +1711,45 @@ static void SQLiteSumFinal(sqlite3_context *context) {
 	sqlite3_result_text64(context, text.c_str(), text.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
 }
 
+//! duckdb_fsum(x) / duckdb_favg(x) - add up the values as DOUBLEs one by one, like DuckDB does. The sum() and avg() of
+//! SQLite (since 3.43) compensate the rounding errors of the additions, so their results differ from DuckDB's
+struct SQLiteFloatSumState {
+	double sum;
+	idx_t count;
+};
+
+template <bool INVERSE>
+static void SQLiteFloatSumStep(sqlite3_context *context, int argc, sqlite3_value **argv) {
+	if (sqlite3_value_type(argv[0]) == SQLITE_NULL) {
+		return;
+	}
+	auto state = static_cast<SQLiteFloatSumState *>(sqlite3_aggregate_context(context, sizeof(SQLiteFloatSumState)));
+	if (!state) {
+		sqlite3_result_error_nomem(context);
+		return;
+	}
+	auto value = SQLiteDoubleArgument(argv[0]);
+	if (INVERSE) {
+		// only frames that start at UNBOUNDED PRECEDING use these functions, so values do not leave the frame
+		state->sum -= value;
+		state->count--;
+	} else {
+		state->sum += value;
+		state->count++;
+	}
+}
+
+template <bool AVG>
+static void SQLiteFloatSumValue(sqlite3_context *context) {
+	auto state = static_cast<SQLiteFloatSumState *>(sqlite3_aggregate_context(context, 0));
+	if (!state || state->count == 0) {
+		sqlite3_result_null(context);
+		return;
+	}
+	SQLiteRunFunction(context,
+	                  [&]() { SQLiteSetDouble(context, AVG ? state->sum / double(state->count) : state->sum); });
+}
+
 //! duckdb_frame_sum(x) / duckdb_frame_avg(x) - window functions that sum the values of the frame from scratch,
 //! instead of subtracting the values that leave the frame from the sum (which can lose all floating point precision)
 struct SQLiteFrameState {
@@ -2043,88 +2082,6 @@ static void SQLiteQuantileFinal(sqlite3_context *context) {
 	}
 }
 
-//! duckdb_string_agg(value, separator, order, key...) - string_agg with an ORDER BY, the order has two characters per
-//! key: A (ascending) / D (descending) and F (NULLs first) / L (NULLs last)
-struct SQLiteOrderedStringAggState {
-	struct Row {
-		string value;
-		vector<sqlite3_value *> keys;
-	};
-	~SQLiteOrderedStringAggState() {
-		for (auto &row : rows) {
-			for (auto key : row.keys) {
-				sqlite3_value_free(key);
-			}
-		}
-	}
-	vector<Row> rows;
-	string separator;
-	string order;
-};
-
-static void SQLiteOrderedStringAggStep(sqlite3_context *context, int argc, sqlite3_value **argv) {
-	if (argc < 3) {
-		sqlite3_result_error(context, "duckdb_string_agg requires a value, a separator and an order", -1);
-		return;
-	}
-	if (sqlite3_value_type(argv[0]) == SQLITE_NULL) {
-		// NULL values are skipped
-		return;
-	}
-	auto state = SQLiteGetPointerState<SQLiteOrderedStringAggState>(context, true);
-	if (!state) {
-		sqlite3_result_error_nomem(context);
-		return;
-	}
-	state->separator = SQLiteTextArgument(argv[1]);
-	state->order = SQLiteTextArgument(argv[2]);
-	// the row is added before its keys are copied - the state frees them if a copy fails
-	state->rows.emplace_back();
-	auto &row = state->rows.back();
-	row.value = SQLiteTextArgument(argv[0]);
-	for (int i = 3; i < argc; i++) {
-		SQLiteAppendValue(row.keys, argv[i]);
-	}
-}
-
-static void SQLiteOrderedStringAggFinal(sqlite3_context *context) {
-	SQLiteFreePointerStateGuard<SQLiteOrderedStringAggState> guard(context);
-	auto state = SQLiteGetPointerState<SQLiteOrderedStringAggState>(context, false);
-	if (!state || state->rows.empty()) {
-		sqlite3_result_null(context);
-		return;
-	}
-	auto &order = state->order;
-	auto comparator = [&](const SQLiteOrderedStringAggState::Row &left, const SQLiteOrderedStringAggState::Row &right) {
-		for (idx_t k = 0; k < left.keys.size(); k++) {
-			bool descending = k * 2 < order.size() && order[k * 2] == 'D';
-			bool nulls_first = k * 2 + 1 < order.size() && order[k * 2 + 1] == 'F';
-			bool left_null = sqlite3_value_type(left.keys[k]) == SQLITE_NULL;
-			bool right_null = sqlite3_value_type(right.keys[k]) == SQLITE_NULL;
-			if (left_null || right_null) {
-				if (left_null && right_null) {
-					continue;
-				}
-				return left_null ? nulls_first : !nulls_first;
-			}
-			auto comparison = SQLiteCompareValues(left.keys[k], right.keys[k]);
-			if (comparison != 0) {
-				return descending ? comparison > 0 : comparison < 0;
-			}
-		}
-		return false;
-	};
-	std::stable_sort(state->rows.begin(), state->rows.end(), comparator);
-	string result;
-	for (idx_t i = 0; i < state->rows.size(); i++) {
-		if (i > 0) {
-			result += state->separator;
-		}
-		result += state->rows[i].value;
-	}
-	SQLiteSetText(context, result.c_str(), result.size());
-}
-
 //===--------------------------------------------------------------------===//
 // Registration
 //===--------------------------------------------------------------------===//
@@ -2228,8 +2185,6 @@ void SQLiteFunctions::Register(sqlite3 *db) {
 	    {"duckdb_arg_max", 2, SQLiteSafeStep<SQLiteArgStep<true>>, SQLiteSafeFinal<SQLiteArgFinal>},
 	    {"duckdb_quantile_cont", 2, SQLiteSafeStep<SQLiteQuantileStep>, SQLiteSafeFinal<SQLiteQuantileFinal<false>>},
 	    {"duckdb_quantile_disc", 2, SQLiteSafeStep<SQLiteQuantileStep>, SQLiteSafeFinal<SQLiteQuantileFinal<true>>},
-	    {"duckdb_string_agg", -1, SQLiteSafeStep<SQLiteOrderedStringAggStep>,
-	     SQLiteSafeFinal<SQLiteOrderedStringAggFinal>},
 	};
 	for (auto &function : AGGREGATE_FUNCTIONS) {
 		SQLiteUtils::Check(sqlite3_create_function_v2(db, function.name, function.argc, flags, nullptr, nullptr,
@@ -2246,6 +2201,10 @@ void SQLiteFunctions::Register(sqlite3 *db) {
 	static const WindowFunctionDefinition WINDOW_FUNCTIONS[] = {
 	    {"duckdb_avg", SQLiteSafeStep<SQLiteAvgStep<false>>, SQLiteSafeFinal<SQLiteAvgValue>,
 	     SQLiteSafeFinal<SQLiteAvgValue>, SQLiteSafeStep<SQLiteAvgStep<true>>},
+	    {"duckdb_fsum", SQLiteSafeStep<SQLiteFloatSumStep<false>>, SQLiteSafeFinal<SQLiteFloatSumValue<false>>,
+	     SQLiteSafeFinal<SQLiteFloatSumValue<false>>, SQLiteSafeStep<SQLiteFloatSumStep<true>>},
+	    {"duckdb_favg", SQLiteSafeStep<SQLiteFloatSumStep<false>>, SQLiteSafeFinal<SQLiteFloatSumValue<true>>,
+	     SQLiteSafeFinal<SQLiteFloatSumValue<true>>, SQLiteSafeStep<SQLiteFloatSumStep<true>>},
 	    {"duckdb_frame_sum", SQLiteSafeStep<SQLiteFrameStep<false>>, SQLiteSafeFinal<SQLiteFrameFinal<false>>,
 	     SQLiteSafeFinal<SQLiteFrameValue<false>>, SQLiteSafeStep<SQLiteFrameStep<true>>},
 	    {"duckdb_frame_avg", SQLiteSafeStep<SQLiteFrameStep<false>>, SQLiteSafeFinal<SQLiteFrameFinal<true>>,
