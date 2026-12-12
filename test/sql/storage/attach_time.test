@@ -1,0 +1,225 @@
+# name: test/sql/storage/attach_time.test
+# description: Test SQLite columns declared as TIME / TIME(p), which are read as DuckDB TIME
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/attach_time.db' AS s (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE times (id INTEGER PRIMARY KEY, t TIME, tp TIME(3) DEFAULT ''01:02:03'')')
+
+# text in the HH:MM[:SS[.SSS]] form, seconds since midnight as an integer and as a real, a text with a date
+statement ok
+FROM sqlite_query('s', 'INSERT INTO times VALUES
+    (1, ''10:00:00'', ''10:00:00.5''),
+    (2, ''10:00'', ''23:59:59.999''),
+    (3, 36000, 36000.5),
+    (4, ''2000-01-01 11:12:13'', 86400),
+    (5, NULL, NULL)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE time_like (a TIME (6), b time, c DATETIME, d TIMESTAMP, e TIME WITH TIME ZONE, f TIMETZ)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE time_int_out_of_range (t TIME)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO time_int_out_of_range VALUES (86401)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE time_real_out_of_range (t TIME)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO time_real_out_of_range VALUES (-0.5)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE time_invalid_text (t TIME)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO time_invalid_text VALUES (''25:00:00'')')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE time_blob (t TIME)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO time_blob VALUES (x''00ff'')')
+
+statement ok
+DETACH s
+
+# the columns are read the same way when queries are pushed down into SQLite
+foreach remote_pushdown false true
+
+statement ok
+SET sqlite_enable_remote_pushdown = {remote_pushdown}
+
+statement ok
+ATTACH '{TEST_DIR}/attach_time.db' AS s (TYPE SQLITE)
+
+query III
+SELECT column_name, data_type, column_default FROM duckdb_columns() WHERE database_name = 's' AND table_name = 'times' ORDER BY column_index
+----
+id	BIGINT	NULL
+t	TIME	NULL
+tp	TIME	'01:02:03'
+
+# only TIME and TIME(p) are times of day
+query II
+SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 's' AND table_name = 'time_like' ORDER BY column_index
+----
+a	TIME
+b	TIME
+c	TIMESTAMP
+d	TIMESTAMP
+e	TIMESTAMP
+f	TIMESTAMP
+
+query III
+SELECT * FROM s.times ORDER BY id
+----
+1	10:00:00	10:00:00.5
+2	10:00:00	23:59:59.999
+3	10:00:00	10:00:00.5
+4	11:12:13	24:00:00
+5	NULL	NULL
+
+query I
+SELECT id FROM s.times WHERE t = TIME '10:00:00' ORDER BY id
+----
+1
+2
+3
+
+query I
+SELECT id FROM s.times WHERE tp > TIME '12:00:00' ORDER BY id
+----
+2
+4
+
+query I
+SELECT id FROM s.times WHERE t IS NULL
+----
+5
+
+query III
+SELECT min(t), max(tp), count(t) FROM s.times
+----
+10:00:00	24:00:00	4
+
+query II
+SELECT t, count(*) FROM s.times GROUP BY t ORDER BY t
+----
+10:00:00	3
+11:12:13	1
+NULL	1
+
+query III
+SELECT id, t + INTERVAL 30 MINUTE, hour(tp) FROM s.times WHERE id <= 2 ORDER BY id
+----
+1	10:30:00	10
+2	10:30:00	23
+
+statement error
+SELECT * FROM s.time_int_out_of_range
+----
+time field value out of range: 86401 seconds
+
+statement error
+SELECT * FROM s.time_real_out_of_range
+----
+time field value out of range: -0.5 seconds
+
+statement error
+SELECT * FROM s.time_invalid_text
+----
+time field value out of range: "25:00:00"
+
+statement error
+SELECT * FROM s.time_blob
+----
+Cannot convert a SQLite BLOB value to TIME
+
+# the other columns of these tables can be read
+query I
+SELECT count(*) FROM s.time_blob
+----
+1
+
+statement ok
+DETACH s
+
+endloop
+
+statement ok
+RESET sqlite_enable_remote_pushdown
+
+# sqlite_scan
+query II
+SELECT typeof(t), t FROM sqlite_scan('{TEST_DIR}/attach_time.db', 'times') ORDER BY id
+----
+TIME	10:00:00
+TIME	10:00:00
+TIME	10:00:00
+TIME	11:12:13
+TIME	NULL
+
+statement ok
+ATTACH '{TEST_DIR}/attach_time.db' AS s (TYPE SQLITE)
+
+# sqlite_query with column_types
+query III
+SELECT * FROM sqlite_query('s', 'SELECT id, t, tp FROM times ORDER BY id', column_types := ['BIGINT', 'TIME', 'TIME'])
+----
+1	10:00:00	10:00:00.5
+2	10:00:00	23:59:59.999
+3	10:00:00	10:00:00.5
+4	11:12:13	24:00:00
+5	NULL	NULL
+
+statement error
+SELECT * FROM sqlite_query('s', 'SELECT 86401', column_types := ['TIME'])
+----
+time field value out of range: 86401 seconds
+
+# times are written as text
+statement ok
+INSERT INTO s.times (id, t) VALUES (6, TIME '01:00:00.25')
+
+statement ok
+UPDATE s.times SET t = TIME '05:06:07' WHERE tp = TIME '23:59:59.999'
+
+statement ok
+DELETE FROM s.times WHERE t = TIME '10:00:00' AND id = 3
+
+query III
+SELECT * FROM s.times ORDER BY id
+----
+1	10:00:00	10:00:00.5
+2	05:06:07	23:59:59.999
+4	11:12:13	24:00:00
+5	NULL	NULL
+6	01:00:00.25	01:02:03
+
+query III
+SELECT * FROM sqlite_query('s', 'SELECT id, t, typeof(t) FROM times WHERE id IN (2, 6) ORDER BY id')
+----
+2	05:06:07	text
+6	01:00:00.25	text
+
+# sqlite_all_varchar
+statement ok
+DETACH s
+
+statement ok
+SET sqlite_all_varchar = true
+
+statement ok
+ATTACH '{TEST_DIR}/attach_time.db' AS s (TYPE SQLITE)
+
+query II
+SELECT typeof(t), t FROM s.times WHERE id IN (1, 4) ORDER BY id
+----
+VARCHAR	10:00:00
+VARCHAR	2000-01-01 11:12:13

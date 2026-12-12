@@ -44,8 +44,11 @@ public:
 	static bool AllVarchar(ClientContext &context);
 
 	//! Convert a SQLite value to a DuckDB type - integers and floats are read as unix timestamps for DATE and
-	//! TIMESTAMP (like the table scan reads them), other conversions use DuckDB's casts
+	//! TIMESTAMP and as seconds since midnight for TIME (like the table scan reads them), other conversions use
+	//! DuckDB's casts
 	static Value ToDuckDBValue(const SQLiteValue &value, const LogicalType &type);
+	//! Convert a SQLite value to a time of day - a text is parsed, integers and floats are seconds since midnight
+	static dtime_t ToTime(const SQLiteValue &value);
 	//! Read the value of a result column of a statement
 	static SQLiteValue ReadColumn(sqlite3_stmt *stmt, int col);
 	//! Read the value of a function argument
