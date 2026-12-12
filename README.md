@@ -38,6 +38,15 @@ ORDER  BY revenue DESC
 LIMIT  5;
 ```
 
+Columns declared as `TIME` or `TIME(p)` are read as DuckDB `TIME` values. They can contain text in SQLite's `HH:MM[:SS[.SSS]]` form (of a text with a date, the time of day is read) or the number of seconds since midnight:
+
+```sql
+-- CREATE TABLE opening_hours (opens TIME); INSERT INTO opening_hours VALUES ('09:30'), (34200.5);
+SELECT opens FROM opening_hours;
+-- 09:30:00
+-- 09:30:00.5
+```
+
 ## Opening SQLite Databases Directly
 
 SQLite databases can also be opened directly and can be used transparently instead of a DuckDB database file. In any client, when connecting, a path to a SQLite database file can be provided and the SQLite database will be opened instead.
@@ -192,7 +201,7 @@ SELECT * FROM sqlite_query('sqlite_db', 'SELECT name, count(*) FROM tbl GROUP BY
 Statements without a result (e.g. DDL) return the number of changed rows. The function accepts the following named parameters:
 
 * `params` - a `STRUCT` of values for the `?` parameters of the query, e.g. `params = row(42, 'DuckDB')`
-* `column_types` - the types of the result columns, e.g. `column_types = ['BIGINT', 'DATE']`. The values are converted to these types whatever SQLite type they are stored with (integers and floats are read as unix timestamps for `DATE` / `TIMESTAMP`, like the table scan reads them). Without it, all result columns are `VARCHAR`. With `column_types`, the query is not prepared before it is executed, so the result columns are named `c0`, `c1`, ... (unless `column_names` are given), and errors in the query (or a wrong number of `column_types`) are only reported when it is executed.
+* `column_types` - the types of the result columns, e.g. `column_types = ['BIGINT', 'DATE']`. The values are converted to these types whatever SQLite type they are stored with (integers and floats are read as unix timestamps for `DATE` / `TIMESTAMP` and as seconds since midnight for `TIME`, like the table scan reads them). Without it, all result columns are `VARCHAR`. With `column_types`, the query is not prepared before it is executed, so the result columns are named `c0`, `c1`, ... (unless `column_names` are given), and errors in the query (or a wrong number of `column_types`) are only reported when it is executed.
 * `column_names` - the names of the result columns when `column_types` are given, e.g. `column_names = ['id', 'day']`
 * `preliminary_queries` - statements that are executed (in the same transaction) before the query
 * `return_changed_rows` / `suppress_output` - report the number of changed rows like a DuckDB DML statement does / report no result, like a DDL statement
@@ -247,6 +256,7 @@ Known differences to executing the query in DuckDB:
 * SQLite's string functions (e.g. `length`, `substr`) end strings at a NUL character.
 * Duplicate result column names are made unique (e.g. `i` and `i_1`), like for the result of a subquery.
 * Pushed down queries require a database that uses the UTF-8 encoding.
+* Queries that use a `TIME` column are not pushed down, they are executed in DuckDB.
 * Queries are not pushed down when `default_collation` is set, and `CREATE TABLE ... AS` raises an error then.
 
 ## Building & Loading the Extension

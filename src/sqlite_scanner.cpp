@@ -507,6 +507,11 @@ static void SqliteScan(ClientContext &context, TableFunctionInput &data, DataChu
 						                              "load all columns as VARCHAR and skip type conversions");
 					}
 					break;
+				case LogicalTypeId::TIME:
+					// SQLite's time() returns HH:MM:SS - numbers are read as seconds since midnight
+					FlatVector::GetDataMutable<dtime_t>(out_vec)[out_idx] =
+					    SQLiteUtils::ToTime(SQLiteUtils::ReadColumn(raw, col));
+					break;
 				case LogicalTypeId::BLOB:
 					FlatVector::GetDataMutable<string_t>(out_vec)[out_idx] = StringVector::AddStringOrBlob(
 					    out_vec, (const char *)sqlite3_column_blob(raw, col), sqlite3_column_bytes(raw, col));

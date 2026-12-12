@@ -3559,10 +3559,10 @@ string SQLiteSQLWriter::WriteBaseTableRef(const BaseTableRef &ref) {
 	bool requires_conversion = !ref.column_name_alias.empty() || table->generated_columns;
 	for (auto &column : columns.Logical()) {
 		auto column_name = WriteIdentifier(column.Name());
-		auto read = SQLiteColumnRead(*table, column, column_name);
-		if (!all_columns_referenced && referenced_columns.count(column.Name().GetIdentifierName()) == 0) {
-			// the column is not used by the query
-			read = string();
+		string read;
+		if (all_columns_referenced || referenced_columns.count(column.Name().GetIdentifierName()) > 0) {
+			// a column that is not used by the query is not converted - its type can be one that is not pushed down
+			read = SQLiteColumnRead(*table, column, column_name);
 		}
 		if (!read.empty()) {
 			requires_conversion = true;

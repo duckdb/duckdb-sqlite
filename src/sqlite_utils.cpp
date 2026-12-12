@@ -3,6 +3,8 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -77,6 +79,16 @@ const char *SQLiteUtils::ToSQLiteOperator(const string &duckdb_operator) {
 	return nullptr;
 }
 
+//! Whether the (lower case) declared type is TIME or TIME(p)
+static bool IsTimeType(const string &sqlite_type) {
+	if (!StringUtil::StartsWith(sqlite_type, "time")) {
+		return false;
+	}
+	auto precision = sqlite_type.substr(4);
+	StringUtil::Trim(precision);
+	return precision.empty() || (precision.front() == '(' && precision.back() == ')');
+}
+
 LogicalType SQLiteUtils::TypeToLogicalType(const string &sqlite_type) {
 	// type affinity rules are taken from here:
 	// https://www.sqlite.org/datatype3.html
@@ -120,6 +132,11 @@ LogicalType SQLiteUtils::TypeToLogicalType(const string &sqlite_type) {
 	// we add some more extra rules to try to be somewhat sane
 	if (sqlite_type == "date") {
 		return LogicalType::DATE;
+	}
+
+	// time, time(p) - a time of day
+	if (IsTimeType(sqlite_type)) {
+		return LogicalType::TIME;
 	}
 
 	// datetime, timestamp
@@ -248,11 +265,33 @@ static string SQLiteValueText(const SQLiteValue &value) {
 	}
 }
 
+dtime_t SQLiteUtils::ToTime(const SQLiteValue &value) {
+	switch (value.type) {
+	case SQLITE_INTEGER:
+	case SQLITE_FLOAT: {
+		// seconds since midnight
+		auto seconds = value.type == SQLITE_INTEGER ? double(value.integer) : value.real;
+		if (!(seconds >= 0 && seconds <= double(Interval::SECS_PER_DAY))) {
+			throw ConversionException("time field value out of range: %s seconds, expected a value between 0 and 86400",
+			                          SQLiteValueText(value));
+		}
+		return dtime_t(Cast::Operation<double, int64_t>(seconds * double(Interval::MICROS_PER_SEC)));
+	}
+	case SQLITE_TEXT:
+		// HH:MM[:SS[.SSS]] - the time of day is read from a text with a date
+		return Time::FromCString(value.data, value.size);
+	default:
+		throw ConversionException("Cannot convert a SQLite BLOB value to TIME");
+	}
+}
+
 Value SQLiteUtils::ToDuckDBValue(const SQLiteValue &value, const LogicalType &type) {
 	if (value.type == SQLITE_NULL) {
 		return Value(type);
 	}
 	switch (type.id()) {
+	case LogicalTypeId::TIME:
+		return Value::TIME(ToTime(value));
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIMESTAMP: {
 		bool is_date = type.id() == LogicalTypeId::DATE;
