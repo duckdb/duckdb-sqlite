@@ -557,7 +557,7 @@ SqliteStatistics(ClientContext &context, const FunctionData *bind_data_p,
 }
 */
 
-static void SqliteScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+static void SqliteScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                                 const BoundTableFunction &function) {
 	throw NotImplementedException("SqliteScanSerialize");
 }
