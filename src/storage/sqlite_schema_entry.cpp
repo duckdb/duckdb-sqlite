@@ -245,11 +245,6 @@ optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreatePragmaFunction(CatalogTransa
 	throw BinderException("SQLite databases do not support creating pragma functions");
 }
 
-optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateCollation(CatalogTransaction transaction,
-                                                              CreateCollationInfo &info) {
-	throw BinderException("SQLite databases do not support creating collations");
-}
-
 optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateType(CatalogTransaction transaction, CreateTypeInfo &info) {
 	throw BinderException("SQLite databases do not support creating types");
 }
