@@ -259,7 +259,7 @@ SqliteInitLocalState(ExecutionContext &context, TableFunctionInitInput &input, G
 	if (!bind_data.catalog_name.empty()) {
 		auto attached_catalog = SQLiteCatalog::Lookup(context.client, bind_data.catalog_name);
 		SQLiteCatalog &catalog = attached_catalog.Get<SQLiteCatalog>();
-		result->db = &SQLiteTransaction::Get(context.client, catalog).GetDB();
+		result->db = &SQLiteTransaction::Get(context.client, catalog).GetDB(context.client);
 	}
 	if (!SqliteParallelStateNext(context.client, bind_data, *result, gstate)) {
 		result->done = true;
@@ -276,7 +276,7 @@ static unique_ptr<GlobalTableFunctionState> SqliteInitGlobalState(ClientContext 
 		auto &transaction = SQLiteTransaction::Get(context, attached_catalog.Get<SQLiteCatalog>());
 		if (!bind_data.preliminary_queries.empty()) {
 			for (auto &query : bind_data.preliminary_queries) {
-				transaction.GetDB().Execute(query);
+				transaction.GetDB(context).Execute(query);
 			}
 			if (bind_data.clear_catalog_cache) {
 				transaction.ClearCatalogCache();
@@ -383,7 +383,7 @@ static void SqliteScan(ClientContext &context, TableFunctionInput &data, DataChu
 		auto attached_catalog = SQLiteCatalog::Lookup(context, bind_data.catalog_name);
 		SQLiteCatalog &catalog = attached_catalog.Get<SQLiteCatalog>();
 		auto &transaction = SQLiteTransaction::Get(context, catalog);
-		auto &con = transaction.GetDB();
+		auto &con = transaction.GetDB(context);
 		int64_t affected_rows;
 		if (bind_data.params.empty()) {
 			affected_rows = con.Execute(bind_data.sql);

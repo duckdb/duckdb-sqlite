@@ -45,10 +45,10 @@ public:
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
 private:
-	void AlterTable(SQLiteTransaction &transaction, RenameTableInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, RenameColumnInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, AddColumnInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, RemoveColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RenameTableInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RenameColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, AddColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RemoveColumnInfo &info);
 
 	void TryDropEntry(ClientContext &context, CatalogType catalog_type, const string &name);
 };

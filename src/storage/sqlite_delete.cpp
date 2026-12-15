@@ -73,7 +73,7 @@ SourceResultType SQLiteDelete::GetDataInternal(ExecutionContext &context, DataCh
 	if (!insert_gstate.delete_done) {
 		if (!insert_gstate.statement.IsOpen()) {
 			auto &transaction = SQLiteTransaction::Get(context.client, insert_gstate.table.catalog);
-			auto &db = transaction.GetDB();
+			auto &db = transaction.GetDB(context.client);
 			auto table_name = insert_gstate.table.name.GetIdentifierName();
 			insert_gstate.statement = db.Prepare(GetDeleteSQL(table_name, insert_gstate.table.GetWriteRowIdName(db)));
 		}

@@ -78,7 +78,7 @@ unique_ptr<GlobalSinkState> SQLiteInsert::GetGlobalSinkState(ClientContext &cont
 	auto result = make_uniq<SQLiteInsertGlobalState>(context);
 	result->transaction = transaction;
 	result->table_name = insert_table->name.GetIdentifierName();
-	result->statement = transaction.GetDB().Prepare(GetInsertSQL(insert_table, result->column_count));
+	result->statement = transaction.GetDB(context).Prepare(GetInsertSQL(insert_table, result->column_count));
 	return std::move(result);
 }
 

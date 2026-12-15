@@ -24,7 +24,7 @@ void SQLiteTableEntry::LoadIndexes(ClientContext &context) {
 	SQLiteTableShape shape;
 	shape.rowid_name = rowid_name;
 	shape.integer_primary_key = integer_primary_key;
-	auto &db = Transaction::Get(context, catalog).Cast<SQLiteTransaction>().GetDB();
+	auto &db = Transaction::Get(context, catalog).Cast<SQLiteTransaction>().GetDB(context);
 	indexed_columns = db.GetIndexedColumns(name.GetIdentifierName(), shape, non_binary_unique_key);
 	indexes_loaded = true;
 }
@@ -82,7 +82,7 @@ TableFunction SQLiteTableEntry::GetScanFunction(ClientContext &context, unique_p
 	result->utf8_text_affinity = utf8_text_affinity;
 
 	auto &transaction = Transaction::Get(context, catalog).Cast<SQLiteTransaction>();
-	auto &db = transaction.GetDB();
+	auto &db = transaction.GetDB(context);
 
 	result->rowid_name = rowid_name;
 	if (!GetRowIdInfo(db, result->row_id_info)) {
@@ -110,7 +110,7 @@ TableFunction SQLiteTableEntry::GetScanFunction(ClientContext &context, unique_p
 		result->rows_per_group = optional_idx();
 	}
 	result->qualified_table_name = QualifiedName(ParentCatalog().GetName(), ParentSchema().name, name);
-	result->context_ptr = transaction.context;
+	result->context_ptr = context.shared_from_this();
 
 	bind_data = std::move(result);
 	TableFunction function = SqliteScanFunction();
@@ -126,7 +126,7 @@ TableFunction SQLiteTableEntry::GetScanFunction(ClientContext &context, unique_p
 
 TableStorageInfo SQLiteTableEntry::GetStorageInfo(ClientContext &context) {
 	auto &transaction = Transaction::Get(context, catalog).Cast<SQLiteTransaction>();
-	auto &db = transaction.GetDB();
+	auto &db = transaction.GetDB(context);
 	TableStorageInfo result;
 
 	RowIdInfo info;
