@@ -14,6 +14,7 @@ duckdb_extension_load(tpch)
 if(NOT EMSCRIPTEN AND DEFINED ENV{SQLITE_ENABLE_HTTPFS_TESTS})
     duckdb_extension_load(httpfs
         GIT_URL https://github.com/duckdb/duckdb-httpfs
-        GIT_TAG 5b1a46218dd31e811f1eeb0cac539e755cbb79c7 # main 2026-11-09 pin
+        GIT_TAG 1f4ff4e6ad4d4fe7e614c16048bba66ec25eedd3 # main 2026-12-04 pin
+        APPLY_PATCHES
     )
 endif()
