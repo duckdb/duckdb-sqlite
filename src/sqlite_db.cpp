@@ -210,7 +210,7 @@ void SQLiteDB::VerifyCanAccessLocalFile(ClientContext &context, const string &pa
 		return;
 	}
 	// native SQLite opens local files itself, so check the file access settings of DuckDB here
-	if (!DBConfig::GetConfig(context).CanAccessFile(path, FileType::FILE_TYPE_REGULAR)) {
+	if (!DBConfig::GetConfig(context).CanAccessFile(context.GetContext(), path, FileType::FILE_TYPE_REGULAR)) {
 		throw PermissionException("Cannot access file \"%s\" - file system operations are disabled by configuration",
 		                          path);
 	}
