@@ -121,7 +121,7 @@ string SQLiteFilterPushdown::TransformFilters(ClientContext &context, const Sqli
 	}
 	auto config = CreateSQLiteConfig();
 	vector<string> conditions;
-	for (auto &entry : *filters) {
+	for (auto &entry : filters->ColumnFilters()) {
 		auto column_index = entry.GetIndex();
 		auto column_id = column_ids[column_index];
 		auto &filter = entry.Filter();
