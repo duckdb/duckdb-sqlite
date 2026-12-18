@@ -17,7 +17,7 @@ require tpch
 loop i 1 9
 
 query I
-PRAGMA tpch({i})
+PRAGMA tpch({i}, sf=0.1)
 ----
 <FILE>:duckdb/extension/tpch/dbgen/answers/sf0.1/q0{i}.csv
 
@@ -27,7 +27,7 @@ endloop
 loop i 10 15
 
 query I
-PRAGMA tpch({i})
+PRAGMA tpch({i}, sf=0.1)
 ----
 <FILE>:duckdb/extension/tpch/dbgen/answers/sf0.1/q{i}.csv
 
@@ -36,7 +36,7 @@ endloop
 loop i 16 23
 
 query I
-PRAGMA tpch({i})
+PRAGMA tpch({i}, sf=0.1)
 ----
 <FILE>:duckdb/extension/tpch/dbgen/answers/sf0.1/q{i}.csv
 
@@ -47,6 +47,6 @@ statement ok
 SET threads=1
 
 query I
-PRAGMA tpch(15)
+PRAGMA tpch(15, sf=0.1)
 ----
 <FILE>:duckdb/extension/tpch/dbgen/answers/sf0.1/q15.csv
