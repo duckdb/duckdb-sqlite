@@ -1,4 +1,5 @@
 #include "sqlite_filter_pushdown.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -108,7 +109,10 @@ static bool CanPushColumn(const SqliteBindData &bind_data, column_t column_id) {
 	}
 }
 
-bool SQLiteFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr) {
+bool SQLiteFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &get, Expression &expr) {
+	if (!get.GetExpressionColumn(expr).IsValid()) {
+		return false;
+	}
 	auto config = CreateSQLiteConfig();
 	return !HasNulByteConstant(expr) && !FilterPushdown::TransformFilterExpression(config, "dummy", expr).empty();
 }
@@ -121,7 +125,7 @@ string SQLiteFilterPushdown::TransformFilters(ClientContext &context, const Sqli
 	}
 	auto config = CreateSQLiteConfig();
 	vector<string> conditions;
-	for (auto &entry : *filters) {
+	for (auto &entry : filters->ColumnFilters()) {
 		auto column_index = entry.GetIndex();
 		auto column_id = column_ids[column_index];
 		auto &filter = entry.Filter();

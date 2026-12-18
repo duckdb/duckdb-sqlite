@@ -7,7 +7,7 @@ SQLiteTransactionManager::SQLiteTransactionManager(AttachedDatabase &db_p, SQLit
     : TransactionManager(db_p), sqlite_catalog(sqlite_catalog) {
 }
 
-Transaction &SQLiteTransactionManager::StartTransaction(ClientContext &context) {
+Transaction &SQLiteTransactionManager::StartTransaction(Context &context, MetaTransaction &) {
 	auto transaction = make_uniq<SQLiteTransaction>(sqlite_catalog, *this, context);
 	transaction->Start();
 	auto &result = *transaction;
@@ -33,7 +33,7 @@ ErrorData SQLiteTransactionManager::CommitTransaction(ClientContext &context, Tr
 	return error;
 }
 
-void SQLiteTransactionManager::RollbackTransaction(Transaction &transaction) {
+void SQLiteTransactionManager::RollbackTransaction(ClientContext &context, Transaction &transaction) {
 	auto &sqlite_transaction = transaction.Cast<SQLiteTransaction>();
 	sqlite_transaction.Rollback();
 	ExtractAndCloseAfterUnlock(transaction);
@@ -58,7 +58,7 @@ void SQLiteTransactionManager::ExtractAndCloseAfterUnlock(Transaction &transacti
 
 void SQLiteTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	auto &transaction = SQLiteTransaction::Get(context, db.GetCatalog());
-	auto &db = transaction.GetDB();
+	auto &db = transaction.GetDB(context);
 	db.Execute("PRAGMA wal_checkpoint");
 }
 

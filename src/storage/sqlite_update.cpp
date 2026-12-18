@@ -51,7 +51,7 @@ unique_ptr<GlobalSinkState> SQLiteUpdate::GetGlobalSinkState(ClientContext &cont
 
 	auto &transaction = SQLiteTransaction::Get(context, sqlite_table.catalog);
 	auto result = make_uniq<SQLiteUpdateGlobalState>(sqlite_table, transaction);
-	auto &db = transaction.GetDB();
+	auto &db = transaction.GetDB(context);
 	auto rowid_name = sqlite_table.GetWriteRowIdName(db);
 	result->statement = db.Prepare(GetUpdateSQL(sqlite_table, columns, rowid_name));
 	return std::move(result);

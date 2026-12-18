@@ -121,7 +121,7 @@ DatabaseSize SQLiteCatalog::GetDatabaseSize(ClientContext &context) {
 	DatabaseSize result;
 
 	auto &transaction = SQLiteTransaction::Get(context, *this);
-	auto &db = transaction.GetDB();
+	auto &db = transaction.GetDB(context);
 	result.total_blocks = db.RunPragma("page_count");
 	result.block_size = db.RunPragma("page_size");
 	result.free_blocks = db.RunPragma("freelist_count");
@@ -274,7 +274,7 @@ static void SQLitePrintPushdownFallback(const string &reason) {
 bool SQLiteCatalog::HasUTF8Encoding(ClientContext &context) {
 	lock_guard<mutex> guard(encoding_lock);
 	if (!utf8_encoding.IsValid()) {
-		auto &db = SQLiteTransaction::Get(context, *this).GetDB();
+		auto &db = SQLiteTransaction::Get(context, *this).GetDB(context);
 		utf8_encoding = db.IsUTF8() ? 1 : 0;
 	}
 	return utf8_encoding.GetIndex() == 1;
@@ -332,7 +332,7 @@ unique_ptr<TableRef> SQLiteCatalog::RemoteExecute(ClientContext &context, unique
 	{
 		// verify that SQLite accepts the query (e.g. no LATERAL references, which SQLite does not support)
 		// a double-quoted identifier that does not resolve would be read as a string literal by SQLite
-		auto &db = SQLiteTransaction::Get(context, *this).GetDB();
+		auto &db = SQLiteTransaction::Get(context, *this).GetDB(context);
 		string error;
 		if (!db.TryPrepareStrict(query.sql, error)) {
 			SQLitePrintPushdownFallback("SQLite cannot prepare the query: " + error);
