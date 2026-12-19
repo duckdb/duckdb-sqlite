@@ -5027,7 +5027,7 @@ void SQLiteSQLWriter::WriteCreateTable(CreateStatement &statement, SQLiteWriterR
 	create_table_as = false;
 	{
 		// verify that SQLite accepts the query - the table does not exist yet, so the statement cannot be prepared
-		auto &db = SQLiteTransaction::Get(context, catalog).GetDB();
+		auto &db = SQLiteTransaction::Get(context, catalog).GetDB(context);
 		string error;
 		if (!db.TryPrepareStrict(query_str, error)) {
 			throw SQLitePushdownNotSupported("SQLite cannot prepare the query: " + error);

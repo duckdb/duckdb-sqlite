@@ -243,7 +243,7 @@ struct SQLiteCast {
 	      text_cast(SQLiteGetTextCast(source_type, target_type)),
 	      function(set.GetCastFunction(source_type, target_type, get_input)) {
 		if (function.HasInitLocalState()) {
-			CastLocalStateParameters parameters(get_input.context, function.GetCastData());
+			CastLocalStateParameters parameters(get_input.client_context, function.GetCastData());
 			local_state = function.InitLocalState(parameters);
 		}
 	}
@@ -271,7 +271,7 @@ struct SQLiteCast {
 	//! The cast of SQLite text, if there is one
 	sqlite_text_cast_t text_cast;
 	CastFunctionSet set;
-	GetCastFunctionInput get_input;
+	GetCastFunctionInput get_input = GetCastFunctionInput::Default();
 	BoundCastInfo function;
 	unique_ptr<FunctionLocalState> local_state;
 };
@@ -998,8 +998,8 @@ static void SQLiteDatePartFunction(sqlite3_context *context, int argc, sqlite3_v
 		} else if (part == "epoch_ns") {
 			result = Timestamp::GetEpochNanoSeconds(ts);
 		} else if (part == "dayname" || part == "monthname") {
-			auto name = part == "dayname" ? Date::DAY_NAMES[Date::ExtractISODayOfTheWeek(date) % 7]
-			                              : Date::MONTH_NAMES[Date::ExtractMonth(date) - 1];
+			auto name = part == "dayname" ? Date::DayNames()[Date::ExtractISODayOfTheWeek(date) % 7]
+			                              : Date::MonthNames()[Date::ExtractMonth(date) - 1];
 			sqlite3_result_text64(context, name.GetData(), name.GetSize(), SQLITE_TRANSIENT, SQLITE_UTF8);
 			return;
 		} else {

@@ -78,18 +78,13 @@ void SQLiteCatalogMap::ClearRowIdInfo(const string &table_name) {
 	}
 }
 
-SQLiteTransaction::SQLiteTransaction(SQLiteCatalog &sqlite_catalog, TransactionManager &manager, ClientContext &context)
+SQLiteTransaction::SQLiteTransaction(SQLiteCatalog &sqlite_catalog, TransactionManager &manager, Context &context)
     : Transaction(manager, context), sqlite_catalog(sqlite_catalog), db(nullptr) {
 	if (sqlite_catalog.InMemory()) {
 		db = sqlite_catalog.GetInMemoryDatabase();
 		initialized.store(true, std::memory_order_release);
-	} else if (!FileSystem::IsRemoteFile(sqlite_catalog.path)) {
-		// local on-disk database - open eagerly (cheap; surfaces open errors at attach time)
-		owned_db = SQLiteDB::Open(sqlite_catalog.path, sqlite_catalog.options, context, true);
-		db = &owned_db;
-		initialized.store(true, std::memory_order_release);
 	}
-	// remote database - defer the connection open and BEGIN to the first GetDB(). A remote open
+	// on-disk database - defer the connection open and BEGIN to the first GetDB(). A remote open
 	// issues uncached network probes (the -wal/-journal sidecar HEADs); deferring runs that I/O on
 	// first use rather than eagerly in StartTransaction, and skips it for a database that is attached
 	// but never accessed.
@@ -101,7 +96,7 @@ SQLiteTransaction::~SQLiteTransaction() {
 }
 
 void SQLiteTransaction::Start() {
-	// Local/in-memory transactions begin here; remote transactions are deferred (db is not yet
+	// In-memory transactions begin here; on-disk transactions are deferred (db is not yet
 	// open) so this is a no-op for them and BEGIN runs in GetDB() on first use.
 	if (initialized.load(std::memory_order_acquire) && !started) {
 		db->Execute("BEGIN TRANSACTION");
@@ -120,20 +115,16 @@ void SQLiteTransaction::Rollback() {
 	}
 }
 
-SQLiteDB &SQLiteTransaction::GetDB() {
-	// Fast path: local and in-memory databases are initialized in the constructor.
+SQLiteDB &SQLiteTransaction::GetDB(ClientContext &context) {
+	// Fast path: in-memory databases are initialized in the constructor.
 	if (initialized.load(std::memory_order_acquire)) {
 		return *db;
 	}
-	// Slow path (remote only): open the connection and begin the transaction on first use, outside
+	// Slow path (on-disk only): open the connection and begin the transaction on first use, outside
 	// the MetaTransaction lock. A per-transaction lock guards the init (parallel scans may race it).
 	lock_guard<mutex> guard(init_lock);
 	if (!initialized.load(std::memory_order_relaxed)) {
-		auto client_context = context.lock();
-		if (!client_context) {
-			throw TransactionException("ClientContext expired before the remote SQLite connection could be opened");
-		}
-		auto new_db = SQLiteDB::Open(sqlite_catalog.path, sqlite_catalog.options, *client_context, true);
+		auto new_db = SQLiteDB::Open(sqlite_catalog.path, sqlite_catalog.options, context, true);
 		new_db.Execute("BEGIN TRANSACTION");
 		owned_db = std::move(new_db);
 		db = &owned_db;
@@ -205,13 +196,13 @@ unique_ptr<CreateIndexInfo> FromCreateIndex(ClientContext &context, TableCatalog
 	return info;
 }
 
-optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(const string &entry_name) {
+optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(ClientContext &context, const string &entry_name) {
 	auto entry = catalog_map->GetEntry(entry_name);
 	if (entry) {
 		return entry;
 	}
 	// catalog entry not found - look up table in main SQLite database
-	auto type = GetDB().GetEntryType(entry_name);
+	auto type = GetDB(context).GetEntryType(entry_name);
 	if (type == CatalogType::INVALID) {
 		// no table or view found
 		return nullptr;
@@ -220,20 +211,19 @@ optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(const string &entr
 	switch (type) {
 	case CatalogType::TABLE_ENTRY: {
 		CreateTableInfo info(sqlite_catalog.GetMainSchema(), Identifier(entry_name));
-		auto client_context = context.lock();
-		bool all_varchar = SQLiteUtils::AllVarchar(*client_context);
+		bool all_varchar = SQLiteUtils::AllVarchar(context);
 		vector<bool> utf8_text_affinity;
 		SQLiteTableShape shape;
-		GetDB().GetTableInfo(entry_name, sqlite_catalog.HasUTF8Encoding(*client_context), info.columns,
-		                     info.constraints, all_varchar, utf8_text_affinity, shape);
+		GetDB(context).GetTableInfo(entry_name, sqlite_catalog.HasUTF8Encoding(context), info.columns, info.constraints,
+		                            all_varchar, utf8_text_affinity, shape);
 		D_ASSERT(!info.columns.empty());
 
 		auto table = make_uniq<SQLiteTableEntry>(sqlite_catalog, sqlite_catalog.GetMainSchema(), info, all_varchar,
 		                                         std::move(utf8_text_affinity), std::move(shape));
 		if (sqlite_catalog.options.remote_pushdown) {
 			// only the SQL that remote pushdown generates depends on these - the indexes are read when it needs them
-			table->binary_collation = GetDB().GetBinaryCollation(entry_name, table->GetColumns());
-			table->real_affinity = GetDB().GetRealAffinity(entry_name, table->GetColumns());
+			table->binary_collation = GetDB(context).GetBinaryCollation(entry_name, table->GetColumns());
+			table->real_affinity = GetDB(context).GetRealAffinity(entry_name, table->GetColumns());
 			table->has_pushdown_info = true;
 		}
 		result = std::move(table);
@@ -241,18 +231,18 @@ optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(const string &entr
 	}
 	case CatalogType::VIEW_ENTRY: {
 		string sql;
-		GetDB().GetViewInfo(entry_name, sql);
+		GetDB(context).GetViewInfo(entry_name, sql);
 
 		unique_ptr<CreateViewInfo> view_info;
 		try {
-			view_info = CreateViewInfo::FromCreateView(*context.lock(), sqlite_catalog.GetMainSchema(), sql);
+			view_info = CreateViewInfo::FromCreateView(context, sqlite_catalog.GetMainSchema(), sql);
 		} catch (std::exception &ex) {
 			auto view_sql = ExtractSelectStatement(sql);
 			auto catalog_name = StringUtil::Replace(sqlite_catalog.GetName().GetIdentifierName(), "\"", "\"\"");
 			auto escaped_view_sql = StringUtil::Replace(view_sql, "'", "''");
 			auto view_def = StringUtil::Format("CREATE VIEW %s AS FROM sqlite_query(\"%s\", '%s')", entry_name,
 			                                   catalog_name, escaped_view_sql);
-			view_info = CreateViewInfo::FromCreateView(*context.lock(), sqlite_catalog.GetMainSchema(), view_def);
+			view_info = CreateViewInfo::FromCreateView(context, sqlite_catalog.GetMainSchema(), view_def);
 		}
 		view_info->internal = false;
 		result = make_uniq<ViewCatalogEntry>(sqlite_catalog, sqlite_catalog.GetMainSchema(), *view_info);
@@ -261,12 +251,12 @@ optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(const string &entr
 	case CatalogType::INDEX_ENTRY: {
 		string table_name;
 		string sql;
-		GetDB().GetIndexInfo(entry_name, sql, table_name);
+		GetDB(context).GetIndexInfo(entry_name, sql, table_name);
 		if (sql.empty()) {
 			throw InternalException("SQL is empty");
 		}
-		auto &table = GetCatalogEntry(table_name)->Cast<TableCatalogEntry>();
-		auto index_info = FromCreateIndex(*context.lock(), table, std::move(sql));
+		auto &table = GetCatalogEntry(context, table_name)->Cast<TableCatalogEntry>();
+		auto index_info = FromCreateIndex(context, table, std::move(sql));
 		index_info->SetQualifiedName(QualifiedName(sqlite_catalog.GetName(), index_info->GetQualifiedName().Schema(),
 		                                           index_info->GetQualifiedName().Name()));
 
@@ -317,9 +307,9 @@ string GetDropSQL(CatalogType type, const string &table_name, bool cascade) {
 	return result;
 }
 
-void SQLiteTransaction::DropEntry(CatalogType type, const string &table_name, bool cascade) {
+void SQLiteTransaction::DropEntry(ClientContext &context, CatalogType type, const string &table_name, bool cascade) {
 	catalog_map->EraseEntry(table_name);
-	GetDB().Execute(GetDropSQL(type, table_name, cascade));
+	GetDB(context).Execute(GetDropSQL(type, table_name, cascade));
 }
 
 } // namespace duckdb

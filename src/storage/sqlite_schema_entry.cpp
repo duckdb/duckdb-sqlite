@@ -123,7 +123,7 @@ optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateTable(CatalogTransaction tra
 		TryDropEntry(transaction.GetContext(), CatalogType::TABLE_ENTRY, table_name.GetIdentifierName());
 	}
 
-	sqlite_transaction.GetDB().Execute(GetCreateTableSQL(base_info));
+	sqlite_transaction.GetDB(transaction.GetContext()).Execute(GetCreateTableSQL(base_info));
 	return GetEntry(transaction, CatalogType::TABLE_ENTRY, table_name);
 }
 
@@ -181,7 +181,7 @@ string GetCreateIndexSQL(CreateIndexInfo &info, TableCatalogEntry &tbl) {
 optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
                                                           TableCatalogEntry &table) {
 	auto &sqlite_transaction = SQLiteTransaction::Get(transaction.GetContext(), table.catalog);
-	sqlite_transaction.GetDB().Execute(GetCreateIndexSQL(info, table));
+	sqlite_transaction.GetDB(transaction.GetContext()).Execute(GetCreateIndexSQL(info, table));
 	return nullptr;
 }
 
@@ -222,7 +222,7 @@ optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateView(CatalogTransaction tran
 		TryDropEntry(transaction.GetContext(), CatalogType::VIEW_ENTRY, info.GetViewName().GetIdentifierName());
 	}
 	auto &sqlite_transaction = GetSQLiteTransaction(transaction);
-	sqlite_transaction.GetDB().Execute(GetCreateViewSQL(info));
+	sqlite_transaction.GetDB(transaction.GetContext()).Execute(GetCreateViewSQL(info));
 	return GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());
 }
 
@@ -245,37 +245,34 @@ optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreatePragmaFunction(CatalogTransa
 	throw BinderException("SQLite databases do not support creating pragma functions");
 }
 
-optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateCollation(CatalogTransaction transaction,
-                                                              CreateCollationInfo &info) {
-	throw BinderException("SQLite databases do not support creating collations");
-}
-
 optional_ptr<CatalogEntry> SQLiteSchemaEntry::CreateType(CatalogTransaction transaction, CreateTypeInfo &info) {
 	throw BinderException("SQLite databases do not support creating types");
 }
 
-void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, RenameTableInfo &info) {
+void SQLiteSchemaEntry::AlterTable(ClientContext &context, SQLiteTransaction &sqlite_transaction,
+                                   RenameTableInfo &info) {
 	string sql = "ALTER TABLE ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.GetQualifiedName().Name().GetIdentifierName());
 	sql += " RENAME TO ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.new_table_name.GetIdentifierName());
-	sqlite_transaction.GetDB().Execute(sql);
+	sqlite_transaction.GetDB(context).Execute(sql);
 }
 
-void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, RenameColumnInfo &info) {
+void SQLiteSchemaEntry::AlterTable(ClientContext &context, SQLiteTransaction &sqlite_transaction,
+                                   RenameColumnInfo &info) {
 	string sql = "ALTER TABLE ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.GetQualifiedName().Name().GetIdentifierName());
 	sql += " RENAME COLUMN  ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.old_name.GetIdentifierName());
 	sql += " TO ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.new_name.GetIdentifierName());
-	sqlite_transaction.GetDB().Execute(sql);
+	sqlite_transaction.GetDB(context).Execute(sql);
 }
 
-void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, AddColumnInfo &info) {
+void SQLiteSchemaEntry::AlterTable(ClientContext &context, SQLiteTransaction &sqlite_transaction, AddColumnInfo &info) {
 	if (info.if_column_not_exists) {
-		if (sqlite_transaction.GetDB().ColumnExists(info.GetQualifiedName().Name().GetIdentifierName(),
-		                                            info.new_column.GetName().GetIdentifierName())) {
+		if (sqlite_transaction.GetDB(context).ColumnExists(info.GetQualifiedName().Name().GetIdentifierName(),
+		                                                   info.new_column.GetName().GetIdentifierName())) {
 			return;
 		}
 	}
@@ -285,13 +282,14 @@ void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, AddCol
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.new_column.Name().GetIdentifierName());
 	sql += " ";
 	sql += info.new_column.Type().ToString();
-	sqlite_transaction.GetDB().Execute(sql);
+	sqlite_transaction.GetDB(context).Execute(sql);
 }
 
-void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, RemoveColumnInfo &info) {
+void SQLiteSchemaEntry::AlterTable(ClientContext &context, SQLiteTransaction &sqlite_transaction,
+                                   RemoveColumnInfo &info) {
 	if (info.if_column_exists) {
-		if (!sqlite_transaction.GetDB().ColumnExists(info.GetQualifiedName().Name().GetIdentifierName(),
-		                                             info.removed_column.GetIdentifierName())) {
+		if (!sqlite_transaction.GetDB(context).ColumnExists(info.GetQualifiedName().Name().GetIdentifierName(),
+		                                                    info.removed_column.GetIdentifierName())) {
 			return;
 		}
 	}
@@ -299,7 +297,7 @@ void SQLiteSchemaEntry::AlterTable(SQLiteTransaction &sqlite_transaction, Remove
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.GetQualifiedName().Name().GetIdentifierName());
 	sql += " DROP COLUMN  ";
 	sql += SQLiteUtils::WriteOptionallyQuoted(info.removed_column.GetIdentifierName());
-	sqlite_transaction.GetDB().Execute(sql);
+	sqlite_transaction.GetDB(context).Execute(sql);
 }
 
 void SQLiteSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
@@ -307,19 +305,20 @@ void SQLiteSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo 
 		throw BinderException("Only altering tables is supported for now");
 	}
 	auto &alter = info.Cast<AlterTableInfo>();
-	auto &transaction = SQLiteTransaction::Get(catalog_transaction.GetContext(), catalog);
+	auto &context = catalog_transaction.GetContext();
+	auto &transaction = SQLiteTransaction::Get(context, catalog);
 	switch (alter.alter_table_type) {
 	case AlterTableType::RENAME_TABLE:
-		AlterTable(transaction, alter.Cast<RenameTableInfo>());
+		AlterTable(context, transaction, alter.Cast<RenameTableInfo>());
 		break;
 	case AlterTableType::RENAME_COLUMN:
-		AlterTable(transaction, alter.Cast<RenameColumnInfo>());
+		AlterTable(context, transaction, alter.Cast<RenameColumnInfo>());
 		break;
 	case AlterTableType::ADD_COLUMN:
-		AlterTable(transaction, alter.Cast<AddColumnInfo>());
+		AlterTable(context, transaction, alter.Cast<AddColumnInfo>());
 		break;
 	case AlterTableType::REMOVE_COLUMN:
-		AlterTable(transaction, alter.Cast<RemoveColumnInfo>());
+		AlterTable(context, transaction, alter.Cast<RemoveColumnInfo>());
 		break;
 	default:
 		throw BinderException("Unsupported ALTER TABLE type - SQLite tables only "
@@ -335,13 +334,13 @@ void SQLiteSchemaEntry::Scan(ClientContext &context, CatalogType type,
 	vector<string> entries;
 	switch (type) {
 	case CatalogType::TABLE_ENTRY:
-		entries = transaction.GetDB().GetTables();
+		entries = transaction.GetDB(context).GetTables();
 		break;
 	case CatalogType::VIEW_ENTRY:
-		entries = transaction.GetDB().GetEntries("view");
+		entries = transaction.GetDB(context).GetEntries("view");
 		break;
 	case CatalogType::INDEX_ENTRY:
-		entries = transaction.GetDB().GetEntries("index");
+		entries = transaction.GetDB(context).GetEntries("index");
 		break;
 	default:
 		// no entries of this catalog type
@@ -373,7 +372,7 @@ void SQLiteSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		throw InternalException("Failed to drop entry \"%s\" - could not find entry", info.GetQualifiedName().Name());
 	}
 	auto &transaction = SQLiteTransaction::Get(context, catalog);
-	transaction.DropEntry(info.type, info.GetQualifiedName().Name().GetIdentifierName(), info.cascade);
+	transaction.DropEntry(context, info.type, info.GetQualifiedName().Name().GetIdentifierName(), info.cascade);
 }
 
 optional_ptr<CatalogEntry> SQLiteSchemaEntry::LookupEntry(CatalogTransaction transaction,
@@ -383,7 +382,7 @@ optional_ptr<CatalogEntry> SQLiteSchemaEntry::LookupEntry(CatalogTransaction tra
 	case CatalogType::INDEX_ENTRY:
 	case CatalogType::TABLE_ENTRY:
 	case CatalogType::VIEW_ENTRY:
-		return sqlite_transaction.GetCatalogEntry(lookup_info.GetEntryName());
+		return sqlite_transaction.GetCatalogEntry(transaction.GetContext(), lookup_info.GetEntryName());
 	default:
 		return nullptr;
 	}

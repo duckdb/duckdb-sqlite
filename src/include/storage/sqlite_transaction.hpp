@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/transaction/transaction.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -21,16 +22,16 @@ class SQLiteCatalogMap;
 
 class SQLiteTransaction : public Transaction {
 public:
-	SQLiteTransaction(SQLiteCatalog &sqlite_catalog, TransactionManager &manager, ClientContext &context);
+	SQLiteTransaction(SQLiteCatalog &sqlite_catalog, TransactionManager &manager, Context &context);
 	~SQLiteTransaction() override;
 
 	void Start();
 	void Commit();
 	void Rollback();
 
-	SQLiteDB &GetDB();
-	optional_ptr<CatalogEntry> GetCatalogEntry(const string &table_name);
-	void DropEntry(CatalogType type, const string &table_name, bool cascade);
+	SQLiteDB &GetDB(ClientContext &context);
+	optional_ptr<CatalogEntry> GetCatalogEntry(ClientContext &context, const string &table_name);
+	void DropEntry(ClientContext &context, CatalogType type, const string &table_name, bool cascade);
 	void ClearTableEntry(const string &table_name);
 	//! Remove all cached catalog entries - after a statement that was executed in SQLite modified them
 	void ClearCatalogCache();
@@ -48,9 +49,9 @@ private:
 	SQLiteDB owned_db;
 	unique_ptr<SQLiteCatalogMap> catalog_map;
 
-	// Remote (HTTP/S3) databases defer their connection open + BEGIN to first use (GetDB()) so no
-	// network I/O runs while the MetaTransaction lock is held in StartTransaction(). Local and
-	// in-memory databases open eagerly in the constructor. `initialized` is atomic for the
+	// On-disk (local and remote) databases defer their connection open + BEGIN to first use (GetDB()) so
+	// no I/O runs while the MetaTransaction lock is held in StartTransaction(). In-memory databases
+	// are initialized in the constructor. `initialized` is atomic for the
 	// lock-free fast path in GetDB(); `started` is written in Start() (before any scan thread) or under
 	// init_lock in GetDB(), and read in Start(), Commit, and Rollback (the latter two after the scans
 	// join), so it needs no atomic.

@@ -37,7 +37,6 @@ public:
 	                                              CreateCopyFunctionInfo &info) override;
 	optional_ptr<CatalogEntry> CreatePragmaFunction(CatalogTransaction transaction,
 	                                                CreatePragmaFunctionInfo &info) override;
-	optional_ptr<CatalogEntry> CreateCollation(CatalogTransaction transaction, CreateCollationInfo &info) override;
 	optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info) override;
 	void Alter(CatalogTransaction transaction, AlterInfo &info) override;
 	void Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
@@ -46,10 +45,10 @@ public:
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
 private:
-	void AlterTable(SQLiteTransaction &transaction, RenameTableInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, RenameColumnInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, AddColumnInfo &info);
-	void AlterTable(SQLiteTransaction &transaction, RemoveColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RenameTableInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RenameColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, AddColumnInfo &info);
+	void AlterTable(ClientContext &context, SQLiteTransaction &transaction, RemoveColumnInfo &info);
 
 	void TryDropEntry(ClientContext &context, CatalogType catalog_type, const string &name);
 };
