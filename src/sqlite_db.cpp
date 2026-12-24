@@ -301,8 +301,9 @@ vector<string> SQLiteDB::GetTables() {
 
 CatalogType SQLiteDB::GetEntryType(const string &name) {
 	SQLiteStatement stmt;
-	stmt = Prepare(StringUtil::Format("SELECT type FROM sqlite_master WHERE lower(name)=lower('%s');",
-	                                  SQLiteUtils::SanitizeString(name)));
+	stmt =
+	    Prepare(StringUtil::Format("SELECT type FROM sqlite_master WHERE type<>'trigger' AND lower(name)=lower('%s');",
+	                               SQLiteUtils::SanitizeString(name)));
 	while (stmt.Step()) {
 		auto type = stmt.GetValue<string>(0);
 		if (type == "table") {
@@ -320,8 +321,9 @@ CatalogType SQLiteDB::GetEntryType(const string &name) {
 
 void SQLiteDB::GetIndexInfo(const string &index_name, string &sql, string &table_name) {
 	SQLiteStatement stmt;
-	stmt = Prepare(StringUtil::Format("SELECT tbl_name, sql FROM sqlite_master WHERE lower(name)=lower('%s');",
-	                                  SQLiteUtils::SanitizeString(index_name)));
+	stmt = Prepare(
+	    StringUtil::Format("SELECT tbl_name, sql FROM sqlite_master WHERE type='index' AND lower(name)=lower('%s');",
+	                       SQLiteUtils::SanitizeString(index_name)));
 	while (stmt.Step()) {
 		table_name = stmt.GetValue<string>(0);
 		sql = stmt.GetValue<string>(1);
@@ -330,9 +332,31 @@ void SQLiteDB::GetIndexInfo(const string &index_name, string &sql, string &table
 	throw InternalException("GetViewInfo - index \"%s\" not found", index_name);
 }
 
+bool SQLiteDB::TryGetIndexColumns(const string &index_name, const string &table_name, vector<string> &column_names,
+                                  bool &unique) {
+	SQLiteStatement stmt;
+	stmt = Prepare(StringUtil::Format(
+	    "SELECT \"unique\" FROM pragma_index_list('%s') WHERE NOT partial AND lower(name)=lower('%s')",
+	    SQLiteUtils::SanitizeString(table_name), SQLiteUtils::SanitizeString(index_name)));
+	if (!stmt.Step()) {
+		return false;
+	}
+	unique = stmt.GetValue<int>(0) != 0;
+	stmt = Prepare(StringUtil::Format("SELECT name FROM pragma_index_info('%s') ORDER BY seqno",
+	                                  SQLiteUtils::SanitizeString(index_name)));
+	while (stmt.Step()) {
+		if (stmt.GetType(0) != SQLITE_TEXT) {
+			// an expression or the row id
+			return false;
+		}
+		column_names.push_back(stmt.GetValue<string>(0));
+	}
+	return !column_names.empty();
+}
+
 void SQLiteDB::GetViewInfo(const string &view_name, string &sql) {
 	SQLiteStatement stmt;
-	stmt = Prepare(StringUtil::Format("SELECT sql FROM sqlite_master WHERE lower(name)=lower('%s');",
+	stmt = Prepare(StringUtil::Format("SELECT sql FROM sqlite_master WHERE type='view' AND lower(name)=lower('%s');",
 	                                  SQLiteUtils::SanitizeString(view_name)));
 	while (stmt.Step()) {
 		sql = stmt.GetValue<string>(0);

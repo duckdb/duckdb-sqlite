@@ -143,6 +143,32 @@ COPY sqlite_db.tbl TO 'data.parquet';
 COPY sqlite_db.tbl FROM 'data.parquet';
 ```
 
+###### COPY FROM DATABASE
+```sql
+COPY FROM DATABASE sqlite_db TO duckdb_db;
+COPY FROM DATABASE duckdb_db TO sqlite_db;
+```
+
+Objects that the target database cannot represent are skipped, and a warning is written to the DuckDB log for each of them. The `duckdb` shell prints the warnings, other clients can read them after `CALL enable_logging(level = 'warning')` with `FROM duckdb_logs()`.
+
+|                    | SQLite to DuckDB                                                                       | DuckDB to SQLite                                                                                  |
+|--------------------|----------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| Tables             | copied, virtual tables become regular tables                                           | copied from the `main` schema, types without a SQLite equivalent are stored as text               |
+| Default values     | copied if DuckDB can evaluate them                                                     | constant values and `current_date` are copied                                                     |
+| Generated columns  | not copied                                                                             | become regular columns with the computed values                                                   |
+| Constraints        | `PRIMARY KEY` and `NOT NULL` are copied                                                | copied, except for `CHECK` constraints that SQLite can evaluate differently                       |
+| Collations         | not copied                                                                             | not copied                                                                                        |
+| Views              | copied if DuckDB can bind them                                                         | copied if SQLite can prepare them                                                                 |
+| Indexes            | copied, except for partial indexes and expressions that DuckDB cannot bind             | copied, except for expressions that SQLite does not support or, in unique indexes, can evaluate differently |
+| Triggers           | skipped                                                                                | skipped                                                                                           |
+| Other objects      | internal tables of SQLite and of virtual tables are skipped without a warning          | other schemas (with their objects), sequences, types and macros are skipped, comments are dropped without a warning |
+
+Views that use objects of another attached database are skipped.
+
+The SQL of a view is not translated: a view that both databases accept can return different results, e.g. `5 / 2` is `2` in SQLite and `2.5` in DuckDB.
+
+The statement fails, and copies nothing, if the target already has an object with the same name or if a row cannot be copied (e.g. a text value in an `INTEGER` column of SQLite).
+
 ###### UPDATE
 ```sql
 UPDATE sqlite_db.tbl SET name='Woohoo' WHERE id=42;

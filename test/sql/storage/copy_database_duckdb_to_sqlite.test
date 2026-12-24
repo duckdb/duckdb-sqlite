@@ -1,0 +1,338 @@
+# name: test/sql/storage/copy_database_duckdb_to_sqlite.test
+# description: COPY FROM DATABASE from DuckDB to SQLite with all kinds of DuckDB objects
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_source.duckdb' AS d
+
+statement ok
+USE d
+
+# objects that SQLite does not have
+statement ok
+CREATE SCHEMA other_schema
+
+statement ok
+CREATE TABLE other_schema.other_t (i INTEGER)
+
+statement ok
+INSERT INTO other_schema.other_t VALUES (1)
+
+statement ok
+CREATE VIEW other_schema.other_v AS SELECT * FROM d.other_schema.other_t
+
+statement ok
+CREATE INDEX other_idx ON other_schema.other_t (i)
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+CREATE TYPE mood AS ENUM ('happy', 'sad')
+
+statement ok
+CREATE TYPE int_alias AS INTEGER
+
+statement ok
+CREATE MACRO add_one(a) AS a + 1
+
+statement ok
+CREATE MACRO table_macro(a) AS TABLE SELECT a AS a
+
+# a name that is reserved in SQLite
+statement ok
+CREATE TABLE sqlite_reserved (i INTEGER)
+
+statement ok
+INSERT INTO sqlite_reserved VALUES (1)
+
+# tables: types
+statement ok
+CREATE TABLE types_t (
+	bl BOOLEAN, i8 TINYINT, i32 INTEGER, i64 BIGINT, i128 HUGEINT, u64 UBIGINT, f FLOAT, d DOUBLE, n DECIMAL(10, 2),
+	t VARCHAR, b BLOB, dt DATE, tm TIME, ts TIMESTAMP, ts_s TIMESTAMP_S, iv INTERVAL, u UUID, bits BIT, m mood,
+	ia int_alias, l INTEGER[], a INTEGER[2], s STRUCT(x INTEGER), mp MAP(INTEGER, INTEGER))
+
+statement ok
+INSERT INTO types_t VALUES (
+	true, 1, 2, 3, 170141183460469231731687303715884105727, 18446744073709551615, 1.5, 2.5, 3.25, 'text', '\x00\xFF',
+	'2020-01-02', '03:04:05', '2020-01-02 03:04:05', '2020-01-02 03:04:05', INTERVAL 1 DAY,
+	'00000000-0000-0000-0000-000000000001', '101', 'sad', 7, [1, 2], [3, 4], {'x': 5}, MAP {6: 7})
+
+statement ok
+INSERT INTO types_t (i32) VALUES (NULL)
+
+# tables: defaults, the bad_* ones are not constants
+statement ok
+CREATE TABLE defaults_t (
+	id INTEGER, i INTEGER DEFAULT 5, bl BOOLEAN DEFAULT true, e INTEGER DEFAULT (1 + 2), t VARCHAR DEFAULT 'it''s',
+	b BLOB DEFAULT '\x00\xFF'::BLOB, r DOUBLE DEFAULT 1.5, dt DATE DEFAULT DATE '2020-01-02', l INTEGER[] DEFAULT [1, 2],
+	n INTEGER DEFAULT NULL, bad_seq INTEGER DEFAULT nextval('seq'),
+	bad_now TIMESTAMP DEFAULT now(), bad_random DOUBLE DEFAULT random())
+
+statement ok
+INSERT INTO defaults_t (id) VALUES (1)
+
+# tables: constraints
+statement ok
+CREATE TABLE parent_t (a INTEGER, b INTEGER, PRIMARY KEY (a, b))
+
+statement ok
+INSERT INTO parent_t VALUES (1, 2)
+
+# SQLite evaluates the bad checks differently: it divides integers, and stores decimals and dates as text
+statement ok
+CREATE TABLE constraints_t (
+	id INTEGER PRIMARY KEY, a INTEGER NOT NULL, b INTEGER UNIQUE, n DECIMAL(10, 2), dt DATE, t VARCHAR,
+	nc VARCHAR COLLATE NOCASE,
+	FOREIGN KEY (a, b) REFERENCES parent_t (a, b),
+	UNIQUE (a, t),
+	CHECK (a > 0 AND b BETWEEN 0 AND 10),
+	CHECK (t IN ('x', 'y') OR t IS NULL),
+	CHECK (a / 2 > 0.4),
+	CHECK (n > 9),
+	CHECK (dt < DATE '2030-01-01'),
+	CHECK (regexp_matches(t, 'x')))
+
+statement ok
+INSERT INTO constraints_t VALUES (1, 1, 2, 10, '2020-01-02', 'x', 'X')
+
+# SQLite would compute 0 for a / 2
+statement ok
+CREATE TABLE generated_t (a INTEGER, g DOUBLE GENERATED ALWAYS AS (a / 2), z INTEGER)
+
+statement ok
+INSERT INTO generated_t VALUES (1, 10)
+
+# "glob" is only a keyword in SQLite
+statement ok
+CREATE TABLE "quoted t" ("a b" INTEGER, "select" INTEGER, "glob" INTEGER)
+
+statement ok
+INSERT INTO "quoted t" VALUES (1, 2, 3)
+
+# views: a_view depends on a view that comes later, the bad_* ones cannot be used in SQLite
+statement ok
+CREATE VIEW z_view AS SELECT i32 + 1 AS x, t FROM types_t WHERE t LIKE 'te%'
+
+statement ok
+CREATE VIEW a_view (y) AS SELECT x FROM d.main.z_view
+
+statement ok
+CREATE VIEW bad_macro_view AS SELECT add_one(1) AS a
+
+statement ok
+CREATE VIEW bad_function_view AS SELECT * FROM range(3)
+
+statement ok
+CREATE VIEW bad_syntax_view AS SELECT * EXCLUDE (a) FROM parent_t
+
+statement ok
+CREATE VIEW bad_schema_view AS SELECT * FROM other_schema.other_t
+
+statement ok
+CREATE VIEW bad_dependent_view AS SELECT * FROM bad_function_view
+
+# indexes
+statement ok
+CREATE INDEX multi_idx ON types_t (i32, t)
+
+statement ok
+CREATE UNIQUE INDEX unique_idx ON types_t (i64)
+
+statement ok
+CREATE INDEX expression_idx ON types_t (lower(t))
+
+statement ok
+CREATE UNIQUE INDEX unique_expression_idx ON types_t ((i32 + 1))
+
+statement ok
+CREATE INDEX "quoted idx" ON "quoted t" ("a b", "glob")
+
+statement ok
+CREATE UNIQUE INDEX bad_unique_idx ON types_t ((i32 / 2))
+
+statement ok
+CREATE INDEX bad_function_idx ON types_t (md5(t))
+
+# DuckDB has separate namespaces for tables and indexes
+statement ok
+CREATE INDEX parent_t ON types_t (i32)
+
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON types_t FOR EACH STATEMENT INSERT INTO parent_t VALUES (100, 100)
+
+statement ok
+COMMENT ON TABLE types_t IS 'comment'
+
+statement ok
+USE memory
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_target.db' AS s (TYPE SQLITE)
+
+statement ok
+CALL enable_logging(level='warning', storage='memory')
+
+statement ok
+COPY FROM DATABASE d TO s
+
+# everything that was not copied is reported
+query I
+SELECT replace(regexp_replace(message, '": .*$', '"'), 'COPY FROM DATABASE: ', '') FROM duckdb_logs()
+WHERE message LIKE 'COPY FROM DATABASE: skipped%' ORDER BY ALL
+----
+skipped index "bad_function_idx"
+skipped index "bad_unique_idx"
+skipped index "parent_t"
+skipped macro "add_one"
+skipped macro "table_macro"
+skipped schema "other_schema"
+skipped sequence "seq"
+skipped table "sqlite_reserved"
+skipped trigger "trg"
+skipped type "int_alias"
+skipped type "mood"
+skipped view "bad_dependent_view"
+skipped view "bad_function_view"
+skipped view "bad_macro_view"
+skipped view "bad_schema_view"
+skipped view "bad_syntax_view"
+
+query I
+SELECT split_part(message, ': ', 2) FROM duckdb_logs()
+WHERE message LIKE 'COPY FROM DATABASE: %' AND message NOT LIKE '%: skipped%' ORDER BY ALL
+----
+column "bad_now" of table "defaults_t" is copied without its default value
+column "bad_random" of table "defaults_t" is copied without its default value
+column "bad_seq" of table "defaults_t" is copied without its default value
+column "nc" of table "constraints_t" is copied without its collation
+generated column "g" of table "generated_t" is copied as a regular column
+table "constraints_t" is copied without the constraint CHECK(((a / 2) > 0.4))
+table "constraints_t" is copied without the constraint CHECK((dt < CAST('2030-01-01' AS DATE)))
+table "constraints_t" is copied without the constraint CHECK((n > 9))
+table "constraints_t" is copied without the constraint CHECK(regexp_matches(t, 'x'))
+
+statement ok
+CALL disable_logging()
+
+# the copy does not depend on the source, and is persistent
+statement ok
+DETACH d
+
+statement ok
+DETACH s
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_target.db' AS s (TYPE SQLITE)
+
+query II
+SELECT * FROM sqlite_query('s', 'SELECT type, name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name')
+----
+index	expression_idx
+index	multi_idx
+index	quoted idx
+index	unique_expression_idx
+index	unique_idx
+table	constraints_t
+table	defaults_t
+table	generated_t
+table	parent_t
+table	quoted t
+table	types_t
+view	a_view
+view	z_view
+
+query IIIIIIIIIIIIIIIIIIIIIIII
+FROM s.types_t WHERE i8 = 1
+----
+1	1	2	3	170141183460469231731687303715884105727	18446744073709551615	1.5	2.5	3.25	text	\x00\xFF	2020-01-02	03:04:05	2020-01-02 03:04:05	2020-01-02 03:04:05	1 day	00000000-0000-0000-0000-000000000001	101	sad	7	[1, 2]	[3, 4]	{'x': 5}	{6=7}
+
+query I
+SELECT count(*) FROM s.types_t
+----
+2
+
+# the trigger did not fire
+query II
+FROM s.parent_t
+----
+1	2
+
+query IIIIIII
+FROM s.constraints_t
+----
+1	1	2	10.00	2020-01-02	x	X
+
+query III
+FROM s.generated_t
+----
+1	0.5	10
+
+query III
+FROM s."quoted t"
+----
+1	2	3
+
+query I
+FROM s.a_view
+----
+3
+
+query I
+SELECT * FROM sqlite_query('s', 'SELECT y FROM a_view')
+----
+3
+
+# the constraints and defaults that were copied are enforced
+statement error
+INSERT INTO s.parent_t VALUES (1, 2)
+----
+UNIQUE constraint failed: parent_t.a, parent_t.b
+
+statement error
+INSERT INTO s.constraints_t VALUES (2, NULL, 3, NULL, NULL, NULL, NULL)
+----
+NOT NULL constraint failed: constraints_t.a
+
+statement error
+INSERT INTO s.constraints_t VALUES (2, 2, 2, NULL, NULL, NULL, NULL)
+----
+UNIQUE constraint failed: constraints_t.b
+
+statement error
+INSERT INTO s.constraints_t VALUES (2, 1, 3, NULL, NULL, 'x', NULL)
+----
+UNIQUE constraint failed: constraints_t.a, constraints_t.t
+
+statement error
+INSERT INTO s.constraints_t VALUES (2, 1, 11, NULL, NULL, NULL, NULL)
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO s.constraints_t VALUES (2, 1, 3, NULL, NULL, 'z', NULL)
+----
+CHECK constraint failed
+
+query IIII
+SELECT * FROM sqlite_query('s', 'SELECT "table", "from", "to", seq FROM pragma_foreign_key_list(''constraints_t'') ORDER BY seq')
+----
+parent_t	a	a	0
+parent_t	b	b	1
+
+# the defaults are the ones of SQLite
+statement ok
+FROM sqlite_query('s', 'INSERT INTO defaults_t (id) VALUES (2)')
+
+query IIIIIIIIIIII
+SELECT i, bl, e, t, b, r, dt, l, n, bad_seq, bad_now, bad_random FROM s.defaults_t WHERE id = 2
+----
+5	1	3	it's	\x00\xFF	1.5	2020-01-02	[1, 2]	NULL	NULL	NULL	NULL
+
+query III
+SELECT bad_seq, bad_now IS NULL, bad_random IS NULL FROM s.defaults_t WHERE id = 1
+----
+1	false	false

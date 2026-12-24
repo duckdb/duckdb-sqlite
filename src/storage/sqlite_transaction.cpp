@@ -162,6 +162,10 @@ void ExtractColumnIds(const ParsedExpression &expr, TableCatalogEntry &table, Cr
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		auto &colname = colref.GetColumnName();
+		if (!table.ColumnExists(Identifier(colname))) {
+			// e.g. a generated column
+			throw BinderException("DuckDB does not read the indexed column %s of SQLite table %s", colname, table.name);
+		}
 		auto &column_def = table.GetColumn(Identifier(colname));
 		auto index = column_def.Oid();
 		if (std::find(info.column_ids.begin(), info.column_ids.end(), index) == info.column_ids.end()) {
@@ -173,10 +177,32 @@ void ExtractColumnIds(const ParsedExpression &expr, TableCatalogEntry &table, Cr
 	    expr, [&](const ParsedExpression &child) { ExtractColumnIds(child, table, info); });
 }
 
-unique_ptr<CreateIndexInfo> FromCreateIndex(ClientContext &context, TableCatalogEntry &table, string sql) {
+unique_ptr<CreateIndexInfo> FromCreateIndex(ClientContext &context, SQLiteDB &db, const string &index_name,
+                                            TableCatalogEntry &table, string sql) {
 	// parse the SQL statement
 	auto parser = Parser::GetBuiltinParser();
-	parser.ParseQuery(sql);
+	try {
+		parser.ParseQuery(sql);
+	} catch (std::exception &ex) {
+		// DuckDB does not support all of the syntax of SQLite, such as [quoted names]
+		vector<string> column_names;
+		bool unique;
+		if (!db.TryGetIndexColumns(index_name, table.name.GetIdentifierName(), column_names, unique)) {
+			throw;
+		}
+		auto info = make_uniq<CreateIndexInfo>();
+		info->SetIndexName(Identifier(index_name));
+		info->table = table.name;
+		info->index_type = "ART";
+		info->constraint_type = unique ? IndexConstraintType::UNIQUE : IndexConstraintType::NONE;
+		for (auto &column_name : column_names) {
+			info->expressions.push_back(make_uniq<ColumnRefExpression>(Identifier(column_name)));
+			info->parsed_expressions.push_back(make_uniq<ColumnRefExpression>(Identifier(column_name)));
+			ExtractColumnIds(*info->expressions.back(), table, *info);
+		}
+		info->sql = std::move(sql);
+		return info;
+	}
 
 	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::CREATE_STATEMENT) {
 		throw BinderException("Failed to create index from SQL string - \"%s\" - statement did not contain a single "
@@ -256,7 +282,7 @@ optional_ptr<CatalogEntry> SQLiteTransaction::GetCatalogEntry(ClientContext &con
 			throw InternalException("SQL is empty");
 		}
 		auto &table = GetCatalogEntry(context, table_name)->Cast<TableCatalogEntry>();
-		auto index_info = FromCreateIndex(context, table, std::move(sql));
+		auto index_info = FromCreateIndex(context, GetDB(context), entry_name, table, std::move(sql));
 		index_info->SetQualifiedName(QualifiedName(sqlite_catalog.GetName(), index_info->GetQualifiedName().Schema(),
 		                                           index_info->GetQualifiedName().Name()));
 

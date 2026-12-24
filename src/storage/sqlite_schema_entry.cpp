@@ -171,6 +171,11 @@ string GetCreateIndexSQL(CreateIndexInfo &info, TableCatalogEntry &tbl) {
 			sql += ", ";
 		}
 		UnqualifyColumnReferences(*info.parsed_expressions[i]);
+		if (info.parsed_expressions[i]->GetExpressionType() == ExpressionType::COLUMN_REF) {
+			auto &column_name = info.parsed_expressions[i]->Cast<ColumnRefExpression>().GetColumnName();
+			sql += SQLiteUtils::WriteOptionallyQuoted(column_name.GetIdentifierName());
+			continue;
+		}
 		RewriteDuckDBOperatorsForSQLite(*info.parsed_expressions[i]);
 		sql += info.parsed_expressions[i]->ToString();
 	}
