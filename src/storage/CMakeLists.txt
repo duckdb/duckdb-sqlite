@@ -2,6 +2,7 @@ add_library(
   sqlite_ext_storage OBJECT
   sqlite_capabilities.cpp
   sqlite_catalog.cpp
+  sqlite_copy_database.cpp
   sqlite_options.cpp
   sqlite_delete.cpp
   sqlite_index.cpp

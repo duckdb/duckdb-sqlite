@@ -1,0 +1,262 @@
+# name: test/sql/storage/copy_database_sqlite_to_duckdb.test
+# description: COPY FROM DATABASE from SQLite to DuckDB with all kinds of SQLite objects
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_source.db' AS s (TYPE SQLITE)
+
+# tables: types, constraints and defaults
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE types_t (
+	i INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, r REAL, b BLOB, d DATE, dt DATETIME, tm TIME,
+	n DECIMAL(10, 2), bl BOOLEAN, untyped)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO types_t VALUES
+	(1, ''one'', 1.5, x''00FF'', ''2020-01-02'', ''2020-01-02 03:04:05'', ''06:07:08'', 12.25, 1, x''01''),
+	(2, ''two'', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE defaults_t (
+	id INTEGER, i INTEGER DEFAULT 5, t TEXT DEFAULT ''abc'', b BLOB DEFAULT x''00FF'', e INTEGER DEFAULT (1 + 2),
+	ts DATETIME DEFAULT CURRENT_TIMESTAMP,
+	bad_ts TEXT DEFAULT CURRENT_TIMESTAMP, bad_function REAL DEFAULT (julianday(''now'')))')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO defaults_t (id) VALUES (1)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE parent_t (a INTEGER, b TEXT, "check" INTEGER, PRIMARY KEY (a, b)) WITHOUT ROWID')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO parent_t VALUES (1, ''x'', 1)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE constraints_t (
+	a INTEGER, b TEXT COLLATE NOCASE UNIQUE, c INTEGER CHECK (c > 0), FOREIGN KEY (a, b) REFERENCES parent_t (a, b))')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO constraints_t VALUES (1, ''x'', 1)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE generated_t (
+	a INTEGER, v INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL, s INTEGER AS (a * 3) STORED, z INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO generated_t (a, z) VALUES (1, 10)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE [quoted t] ([a b] INTEGER, "select" INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO [quoted t] VALUES (1, 2)')
+
+# virtual tables
+statement ok
+FROM sqlite_query('s', 'CREATE VIRTUAL TABLE fts_t USING fts5(body)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO fts_t VALUES (''hello world'')')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIRTUAL TABLE rtree_t USING rtree(id, x0, x1)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO rtree_t VALUES (1, 2.0, 3.0)')
+
+# views: a_view depends on a view that comes later, the bad_* ones cannot be bound or parsed by DuckDB
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW a_view AS SELECT * FROM z_view')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW z_view (x, y) AS SELECT i + 1, t FROM main.types_t')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW bad_function_view AS SELECT unixepoch() AS u')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW bad_syntax_view AS SELECT body FROM fts_t WHERE body MATCH ''hello''')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW bad_table_view AS SELECT * FROM missing_table')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW bad_dependent_view AS SELECT * FROM bad_table_view')
+
+# indexes
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX multi_idx ON types_t (t DESC, r)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE UNIQUE INDEX unique_idx ON types_t (n)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX expression_idx ON types_t (lower(t))')
+
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX [quoted idx] ON [quoted t] ([a b])')
+
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX collate_idx ON types_t (t COLLATE NOCASE)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX bad_function_idx ON types_t (unixepoch(dt))')
+
+statement ok
+FROM sqlite_query('s', 'CREATE UNIQUE INDEX bad_partial_idx ON types_t (t) WHERE i > 1')
+
+statement ok
+FROM sqlite_query('s', 'CREATE INDEX bad_generated_idx ON generated_t (v)')
+
+# a trigger can have the name of a table
+statement ok
+FROM sqlite_query('s', 'CREATE TRIGGER types_t AFTER INSERT ON types_t BEGIN DELETE FROM parent_t; END')
+
+# creates the internal table sqlite_stat1
+statement ok
+FROM sqlite_query('s', 'ANALYZE')
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_target.duckdb' AS d
+
+statement ok
+CALL enable_logging(level='warning', storage='memory')
+
+statement ok
+COPY FROM DATABASE s TO d
+
+# everything that was not copied is reported
+query I
+SELECT replace(regexp_replace(message, ': [^:]*$', ''), 'COPY FROM DATABASE: ', '') FROM duckdb_logs()
+WHERE message LIKE 'COPY FROM DATABASE: skipped%' ORDER BY ALL
+----
+skipped index "bad_function_idx"
+skipped index "bad_generated_idx"
+skipped index "bad_partial_idx"
+skipped trigger "types_t"
+skipped view "bad_dependent_view"
+skipped view "bad_function_view"
+skipped view "bad_syntax_view"
+skipped view "bad_table_view"
+
+query I
+SELECT split_part(message, ': ', 2) FROM duckdb_logs()
+WHERE message LIKE 'COPY FROM DATABASE: %' AND message NOT LIKE '%: skipped%' ORDER BY ALL
+----
+column "bad_function" of table "defaults_t" is copied without its default value
+column "bad_ts" of table "defaults_t" is copied without its default value
+index "collate_idx" is copied without its collation
+table "constraints_t" is copied without its CHECK constraints
+table "constraints_t" is copied without its FOREIGN KEY constraints
+table "constraints_t" is copied without its UNIQUE constraints
+table "generated_t" is copied without its generated columns
+
+statement ok
+CALL disable_logging()
+
+# the copy does not depend on the source, and is persistent
+statement ok
+DETACH s
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/copy_all_objects_target.duckdb' AS d
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'd' ORDER BY ALL
+----
+constraints_t
+defaults_t
+fts_t
+generated_t
+parent_t
+quoted t
+rtree_t
+types_t
+
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'd' AND NOT internal ORDER BY ALL
+----
+a_view	CREATE VIEW a_view AS SELECT * FROM z_view;
+z_view	CREATE VIEW z_view (x, y) AS SELECT (i + 1), t FROM main.types_t;
+
+query IIII
+SELECT index_name, table_name, is_unique, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY ALL
+----
+collate_idx	types_t	false	[t]
+expression_idx	types_t	false	['(lower(t))']
+multi_idx	types_t	false	[t, r]
+quoted idx	quoted t	false	['"a b"']
+unique_idx	types_t	true	[n]
+
+query IIIIIIIIII
+FROM d.types_t ORDER BY i
+----
+1	one	1.5	\x00\xFF	2020-01-02	2020-01-02 03:04:05	06:07:08	12.25	1	\x01
+2	two	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+query II
+FROM d.a_view ORDER BY x
+----
+2	one
+3	two
+
+query II
+FROM d.generated_t
+----
+1	10
+
+query II
+FROM d."quoted t"
+----
+1	2
+
+query I
+SELECT decode(body) FROM d.fts_t
+----
+hello world
+
+query III
+FROM d.rtree_t
+----
+1	2.0	3.0
+
+# the index is used for lookups
+query I
+SELECT i FROM d.types_t WHERE t = 'two'
+----
+2
+
+# the constraints and defaults that were copied are enforced
+statement error
+INSERT INTO d.types_t (i, t) VALUES (1, 'x')
+----
+violates primary key constraint
+
+statement error
+INSERT INTO d.types_t (i, t) VALUES (3, NULL)
+----
+NOT NULL constraint failed
+
+statement error
+INSERT INTO d.types_t (i, t, n) VALUES (3, 'x', 12.25)
+----
+violates unique constraint
+
+statement error
+INSERT INTO d.parent_t VALUES (1, 'x', 2)
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO d.defaults_t (id) VALUES (2)
+
+query IIIIIII
+SELECT i, t, b, e, ts > TIMESTAMP '2025-01-01', bad_ts, bad_function
+FROM d.defaults_t WHERE id = 2
+----
+5	abc	\x00\xFF	3	true	NULL	NULL

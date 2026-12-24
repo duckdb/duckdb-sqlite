@@ -1,0 +1,44 @@
+# name: test/sql/storage/copy_database_current_date.test
+# description: COPY FROM DATABASE with SQLite and DEFAULT current_date, which DuckDB implements in the icu extension
+# group: [storage]
+
+require sqlite_scanner
+
+require icu
+
+statement ok
+ATTACH ':memory:' AS d1
+
+statement ok
+CREATE TABLE d1.t (i INTEGER, d DATE DEFAULT current_date)
+
+statement ok
+ATTACH ':memory:' AS s (TYPE SQLITE)
+
+statement ok
+COPY FROM DATABASE d1 TO s
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO t (i) VALUES (1)')
+
+query II
+SELECT i, d > '2025-01-01' FROM s.t
+----
+1	true
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE t2 (i INTEGER, d DATE DEFAULT current_date, tm TIME DEFAULT CURRENT_TIME)')
+
+statement ok
+ATTACH ':memory:' AS d2
+
+statement ok
+COPY FROM DATABASE s TO d2
+
+statement ok
+INSERT INTO d2.t2 (i) VALUES (1)
+
+query III
+SELECT i, d > DATE '2025-01-01', tm IS NOT NULL FROM d2.t2
+----
+1	true	true
