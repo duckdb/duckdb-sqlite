@@ -1,0 +1,81 @@
+# name: test/sql/storage/copy_database_sqlite_to_sqlite.test
+# description: COPY FROM DATABASE from SQLite to SQLite keeps the definitions of the objects
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/copy_sqlite_source.db' AS s1 (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query('s1', 'CREATE TABLE t (
+	i INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT COLLATE NOCASE UNIQUE DEFAULT (strftime(''%Y'', ''now'')), c INT CHECK (c / 2 >= 0),
+	g INTEGER AS (i * 2) STORED)')
+
+statement ok
+FROM sqlite_query('s1', 'INSERT INTO t (i, t, c) VALUES (5, ''x'', 1)')
+
+statement ok
+FROM sqlite_query('s1', 'CREATE UNIQUE INDEX partial_idx ON t (c) WHERE c > 0')
+
+statement ok
+FROM sqlite_query('s1', 'CREATE VIEW v AS SELECT unixepoch() > 0 AS u, g FROM t')
+
+statement ok
+FROM sqlite_query('s1', 'CREATE VIRTUAL TABLE f USING fts5(body)')
+
+statement ok
+FROM sqlite_query('s1', 'INSERT INTO f VALUES (''hello'')')
+
+statement ok
+FROM sqlite_query('s1', 'CREATE TRIGGER trg AFTER INSERT ON t BEGIN DELETE FROM t; END')
+
+statement ok
+ATTACH '{TEST_DIR}/copy_sqlite_target.db' AS s2 (TYPE SQLITE)
+
+statement ok
+CALL enable_logging(level='warning', storage='memory')
+
+statement ok
+COPY FROM DATABASE s1 TO s2
+
+query I
+SELECT message FROM duckdb_logs() WHERE message LIKE 'COPY FROM DATABASE%'
+----
+COPY FROM DATABASE: skipped trigger "trg": SQLite triggers cannot be copied
+
+statement ok
+CALL disable_logging()
+
+# the virtual table is copied as a regular table
+query I
+SELECT count(*) FROM (
+	SELECT * FROM sqlite_query('s1', 'SELECT name, sql FROM sqlite_master WHERE name IN (''t'', ''partial_idx'', ''v'')')
+	INTERSECT
+	SELECT * FROM sqlite_query('s2', 'SELECT name, sql FROM sqlite_master'))
+----
+3
+
+query II
+SELECT * FROM sqlite_query('s2', 'SELECT type, name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name')
+----
+index	partial_idx
+table	f
+table	sqlite_sequence
+table	t
+view	v
+
+query IIII
+SELECT * FROM sqlite_query('s2', 'SELECT i, t, c, g FROM t')
+----
+5	x	1	10
+
+query II
+SELECT * FROM sqlite_query('s2', 'SELECT * FROM v')
+----
+1	10
+
+query I
+SELECT decode(body) FROM s2.f
+----
+hello

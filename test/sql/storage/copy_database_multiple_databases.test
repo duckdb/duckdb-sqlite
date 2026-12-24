@@ -1,0 +1,144 @@
+# name: test/sql/storage/copy_database_multiple_databases.test
+# description: COPY FROM DATABASE with SQLite does not copy objects that use other databases
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH ':memory:' AS d
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE TABLE d.t (i INTEGER)
+
+statement ok
+INSERT INTO d.t VALUES (1)
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+CREATE TABLE other.x (i INTEGER)
+
+statement ok
+CREATE VIEW d.own_view AS SELECT * FROM d.main.t
+
+statement ok
+CREATE VIEW d.join_view AS SELECT t.i FROM d.t JOIN other.x ON t.i = x.i
+
+statement ok
+CREATE VIEW d.qualified_view AS SELECT * FROM other.main.x
+
+statement ok
+CREATE VIEW d.same_name_view AS SELECT * FROM other.t
+
+statement ok
+CREATE VIEW d.subquery_view AS SELECT * FROM d.t WHERE i IN (SELECT i FROM other.x)
+
+statement ok
+CREATE VIEW d.dependent_view AS SELECT * FROM d.join_view
+
+statement ok
+ATTACH '{TEST_DIR}/copy_multiple_target.db' AS s (TYPE SQLITE)
+
+statement ok
+CALL enable_logging(level='warning', storage='memory')
+
+statement ok
+COPY FROM DATABASE d TO s
+
+query I
+SELECT message FROM duckdb_logs() WHERE message LIKE 'COPY FROM DATABASE%' ORDER BY ALL
+----
+COPY FROM DATABASE: skipped view "dependent_view": it references "x" in another database, "other"
+COPY FROM DATABASE: skipped view "join_view": it references "x" in another database, "other"
+COPY FROM DATABASE: skipped view "qualified_view": it references "x" in another database, "other"
+COPY FROM DATABASE: skipped view "same_name_view": it references "t" in another database, "other"
+COPY FROM DATABASE: skipped view "subquery_view": it references "x" in another database, "other"
+
+query II
+SELECT * FROM sqlite_query('s', 'SELECT type, name FROM sqlite_master ORDER BY name')
+----
+view	own_view
+table	t
+
+query I
+FROM s.own_view
+----
+1
+
+# objects of the current database that have the names of missing tables and functions of SQLite are not used
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CREATE TABLE only_in_default (i INTEGER)
+
+statement ok
+CREATE MACRO julianday(a) AS 5
+
+statement ok
+CREATE MACRO unixepoch(a) AS a + 1
+
+statement ok
+ATTACH '{TEST_DIR}/copy_multiple_source.db' AS s2 (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query('s2', 'CREATE TABLE t2 (i INTEGER, j INTEGER DEFAULT (julianday(''now'')), k INTEGER DEFAULT (abs(-3)))')
+
+statement ok
+FROM sqlite_query('s2', 'CREATE INDEX macro_idx ON t2 (unixepoch(i))')
+
+statement ok
+FROM sqlite_query('s2', 'CREATE INDEX builtin_idx ON t2 (abs(i))')
+
+statement ok
+FROM sqlite_query('s2', 'CREATE VIEW missing_view AS SELECT * FROM only_in_default')
+
+statement ok
+FROM sqlite_query('s2', 'CREATE VIEW macro_view AS SELECT unixepoch(i) FROM t2')
+
+statement ok
+FROM sqlite_query('s2', 'CREATE VIEW builtin_view AS SELECT abs(i) AS a FROM t2')
+
+statement ok
+ATTACH ':memory:' AS d2
+
+statement ok
+COPY FROM DATABASE s2 TO d2
+
+query I
+SELECT split_part(message, ': ', 2) FROM duckdb_logs() WHERE message LIKE 'COPY FROM DATABASE%' ORDER BY ALL
+----
+column "j" of table "t2" is copied without its default value
+skipped index "macro_idx"
+skipped view "macro_view"
+skipped view "missing_view"
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'd2' AND NOT internal
+----
+builtin_view
+
+query I
+SELECT index_name FROM duckdb_indexes() WHERE database_name = 'd2'
+----
+builtin_idx
+
+statement ok
+INSERT INTO d2.t2 (i) VALUES (-1)
+
+query III
+FROM d2.t2
+----
+-1	NULL	3
+
+query I
+FROM d2.builtin_view
+----
+1

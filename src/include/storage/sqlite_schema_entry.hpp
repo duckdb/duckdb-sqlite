@@ -14,11 +14,14 @@ namespace duckdb {
 class SQLiteTransaction;
 struct CreateTableInfo;
 struct CreateViewInfo;
+struct CreateIndexInfo;
 
 //! The CREATE TABLE statement for a (bound) table definition - the column types are converted to SQLite types
 string GetCreateTableSQL(CreateTableInfo &info);
 //! The CREATE VIEW statement for a view definition (written in DuckDB's SQL dialect)
 string GetCreateViewSQL(CreateViewInfo &info);
+//! The CREATE INDEX statement for an index on a table with the given definition
+string GetCreateIndexSQL(CreateIndexInfo &info, TableCatalogEntry &tbl);
 
 class SQLiteSchemaEntry : public SchemaCatalogEntry {
 public:

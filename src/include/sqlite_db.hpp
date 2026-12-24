@@ -75,6 +75,9 @@ public:
 	vector<bool> GetRealAffinity(const string &table_name, const ColumnList &columns);
 	void GetViewInfo(const string &view_name, string &sql);
 	void GetIndexInfo(const string &index_name, string &sql, string &table_name);
+	//! Gets the columns of an index, returns false if it is a partial index or if it has expressions
+	bool TryGetIndexColumns(const string &index_name, const string &table_name, vector<string> &column_names,
+	                        bool &unique);
 	idx_t RunPragma(string pragma_name);
 	//! Gets the name that addresses the row id of a table: the first of rowid, _rowid_ and oid that is not hidden by
 	//! a column of the same name. Returns false if all three are taken by columns
