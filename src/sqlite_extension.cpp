@@ -9,6 +9,7 @@
 #include "sqlite_scanner.hpp"
 #include "sqlite_storage.hpp"
 #include "sqlite_scanner_extension.hpp"
+#include "storage/sqlite_copy_database.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -69,6 +70,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	StorageExtension::Register(config, "sqlite_scanner", make_shared_ptr<SQLiteStorageExtension>());
 	ExtensionCallback::Register(config, make_shared_ptr<SQLiteVFSCleanupCallback>());
+	SQLiteCopyDatabase::Register(config);
 	SQLiteDuckLakeProfile::Register(db);
 }
 

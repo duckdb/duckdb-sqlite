@@ -1,0 +1,200 @@
+# name: test/sql/storage/copy_database_errors.test
+# description: COPY FROM DATABASE with SQLite - the errors that are not skipped, and copying the schema and the data
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/copy_errors.db' AS s (TYPE SQLITE)
+
+statement ok
+CREATE TABLE s.a_t (i INTEGER)
+
+statement ok
+INSERT INTO s.a_t VALUES (1)
+
+statement ok
+CREATE VIEW s.v AS SELECT i FROM a_t
+
+statement ok
+ATTACH ':memory:' AS d
+
+statement error
+COPY FROM DATABASE s TO s
+----
+FROM and TO databases are the same
+
+statement error
+COPY FROM DATABASE s TO missing_db
+----
+missing_db
+
+# the schema and the data can be copied separately
+statement ok
+COPY FROM DATABASE s TO d (SCHEMA)
+
+query I
+SELECT count(*) FROM d.v
+----
+0
+
+statement ok
+COPY FROM DATABASE s TO d (DATA)
+
+query I
+FROM d.v
+----
+1
+
+# a name that is taken in the target is an error
+statement error
+COPY FROM DATABASE s TO d
+----
+already exists
+
+statement error
+COPY FROM DATABASE d TO s
+----
+Cannot copy table "a_t": the target SQLite database has an object with this name
+
+query I
+FROM s.a_t
+----
+1
+
+# tables that the target does not have are skipped when only the data is copied
+statement ok
+CREATE TABLE s.new_t (i INTEGER)
+
+statement ok
+INSERT INTO s.new_t VALUES (2)
+
+statement ok
+DELETE FROM d.a_t
+
+statement ok
+CALL enable_logging(level='warning', storage='memory')
+
+statement ok
+COPY FROM DATABASE s TO d (DATA)
+
+query I
+SELECT message FROM duckdb_logs() WHERE message LIKE 'COPY FROM DATABASE%'
+----
+COPY FROM DATABASE: skipped the rows of table "new_t": the table does not exist in the target database
+
+statement ok
+CALL disable_logging()
+
+query I
+FROM d.a_t
+----
+1
+
+# rows that cannot be copied are an error, nothing is copied then
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE z_t (i INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO z_t VALUES (''abc'')')
+
+statement ok
+ATTACH ':memory:' AS d2
+
+statement error
+COPY FROM DATABASE s TO d2
+----
+Invalid type in column "i"
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'd2'
+----
+0
+
+statement ok
+DROP TABLE s.z_t
+
+# SQLite allows NULL in a primary key that is not an INTEGER PRIMARY KEY
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE z_t (t TEXT PRIMARY KEY)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO z_t VALUES (NULL)')
+
+statement error
+COPY FROM DATABASE s TO d2
+----
+NOT NULL constraint failed: z_t.t
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'd2'
+----
+0
+
+# the same for a SQLite target: NaN is stored as NULL
+statement ok
+CREATE TABLE d2.b_t (r DOUBLE NOT NULL)
+
+statement ok
+INSERT INTO d2.b_t VALUES ('nan')
+
+statement ok
+ATTACH '{TEST_DIR}/copy_errors_target.db' AS s2 (TYPE SQLITE)
+
+statement error
+COPY FROM DATABASE d2 TO s2
+----
+NOT NULL constraint failed: b_t.r
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 's2'
+----
+0
+
+# a rolled back copy
+statement ok
+UPDATE d2.b_t SET r = 1
+
+statement ok
+BEGIN
+
+statement ok
+COPY FROM DATABASE d2 TO s2
+
+query I
+FROM s2.b_t
+----
+1.0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 's2'
+----
+0
+
+# a read-only target
+statement ok
+DETACH s2
+
+statement ok
+ATTACH '{TEST_DIR}/copy_errors_target.db' AS s2 (TYPE SQLITE, READ_ONLY)
+
+statement error
+COPY FROM DATABASE d2 TO s2
+----
+read-only
+
+# empty databases
+statement ok
+ATTACH ':memory:' AS empty_s (TYPE SQLITE)
+
+statement ok
+ATTACH ':memory:' AS empty_d
+
+statement ok
+COPY FROM DATABASE empty_s TO empty_d
+
+statement ok
+COPY FROM DATABASE empty_d TO empty_s
